@@ -81,14 +81,14 @@ func printApplications(out io.Writer, apps []Application, knowsSystem, all bool)
 		return
 	}
 
-	columns := []string{"KEY", "NAME", "VERSION", "STATE", "LOCAL"}
+	columns := []string{"KEY", "NAME", "VERSION", "STATE", "LOCAL", "CODELESS"}
 	if showSystem {
 		columns = append(columns, "SYSTEM")
 	}
 	writer := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(writer, strings.Join(columns, "\t"))
 	for _, app := range apps {
-		row := []string{app.Key, app.DisplayName, app.Version, app.State, yes(app.Local)}
+		row := []string{app.Key, app.DisplayName, app.Version, app.State, yes(app.Local), yes(app.Codeless)}
 		if showSystem {
 			row = append(row, yes(app.System))
 		}
@@ -166,12 +166,19 @@ type ApplicationsResult struct {
 }
 
 type Application struct {
-	Key              string    `json:"key"`
-	DisplayName      string    `json:"displayName,omitempty"`
-	Version          string    `json:"version"`
-	State            string    `json:"state"`
-	Local            bool      `json:"local"`
-	System           bool      `json:"system"`
+	Key         string `json:"key"`
+	DisplayName string `json:"displayName,omitempty"`
+	Version     string `json:"version"`
+	State       string `json:"state"`
+	Local       bool   `json:"local"`
+	System      bool   `json:"system"`
+	// Codeless marks an application existing as nodes only: installed from a jar without a manifest or created
+	// through the application API. XP 8.2 and later report it
+	Codeless bool `json:"codeless"`
+	// InstalledTime is when the application was installed; ModifiedTime when its descriptor or schema was last modified
+	// through the schema or application descriptor services, equal to InstalledTime until then. XP 8.2 and later report
+	// InstalledTime
+	InstalledTime    time.Time `json:"installedTime,omitzero"`
 	ModifiedTime     time.Time `json:"modifiedTime"`
 	MinSystemVersion string    `json:"minSystemVersion,omitempty"`
 	MaxSystemVersion string    `json:"maxSystemVersion,omitempty"`

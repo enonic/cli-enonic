@@ -85,6 +85,26 @@ func TestListSandboxesWithVersionFilter(t *testing.T) {
 	}
 }
 
+// TestListSandboxesSnapshotServesItsRelease verifies that a sandbox on a SNAPSHOT distro is offered to a project that
+// needs the release the snapshot builds towards, while a pre-release of it is not.
+func TestListSandboxesSnapshotServesItsRelease(t *testing.T) {
+	_, cleanup := setupTestSandbox(t, "nightly", "8.1.0-SNAPSHOT")
+	defer cleanup()
+
+	if got := listSandboxes("8.1.0"); len(got) != 1 {
+		t.Errorf("expected the 8.1.0-SNAPSHOT sandbox for min version 8.1.0, got %d sandboxes", len(got))
+	}
+	if got := listSandboxes("8.1.1"); len(got) != 0 {
+		t.Errorf("expected no sandbox for min version 8.1.1, got %d", len(got))
+	}
+
+	_, cleanupBeta := setupTestSandbox(t, "beta", "8.1.0-B1")
+	defer cleanupBeta()
+	if got := listSandboxes("8.1.0"); len(got) != 0 {
+		t.Errorf("expected the 8.1.0-B1 sandbox to be filtered out for min version 8.1.0, got %d", len(got))
+	}
+}
+
 // TestExistsFindsVersionFilteredSandbox verifies that Exists() finds a sandbox
 // even when it would be filtered out by listSandboxes(minVersion).
 func TestExistsFindsVersionFilteredSandbox(t *testing.T) {

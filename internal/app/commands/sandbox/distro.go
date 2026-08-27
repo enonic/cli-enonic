@@ -381,10 +381,24 @@ func EnsureSanboxSupportsProjectVersion(sBox *Sandbox, minDistroVersion *semver.
 		return
 	}
 	sandboxDistroVer := semver.MustParse(parseDistroVersion(sBox.Distro, false))
-	if sandboxDistroVer.LessThan(minDistroVersion) {
+	if releaseOfSnapshot(sandboxDistroVer).LessThan(minDistroVersion) {
 		fmt.Fprintf(os.Stderr, "The project requires XP %v or higher. Associated sandbox '%s' uses XP %v.\nUpgrade sandbox XP version with 'enonic sandbox upgrade'\nor set a different project sandbox with 'enonic project sandbox'.\n", minDistroVersion, sBox.Name, sandboxDistroVer)
 		os.Exit(1)
 	}
+}
+
+// releaseOfSnapshot is the release a SNAPSHOT distro builds towards: a sandbox on 8.1.0-SNAPSHOT is the development
+// build of 8.1.0 and serves a project that needs 8.1.0, while semver orders the snapshot below the release. Any other
+// version, pre-releases included, is returned as is
+func releaseOfSnapshot(version *semver.Version) *semver.Version {
+	if version == nil || !strings.EqualFold(version.Prerelease(), "SNAPSHOT") {
+		return version
+	}
+	release, err := version.SetPrerelease("")
+	if err != nil {
+		return version
+	}
+	return &release
 }
 
 func ensureVersionCorrect(c *cli.Context, versionStr, minDistroVer string, includeMinVer, includeUnstable, force bool) (string, int) {

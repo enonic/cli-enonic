@@ -30,6 +30,16 @@ import (
 var GITHUB_REPO_TPL = "https://github.com/%s/%s.git"
 var STARTER_LIST_TPL = "%s (%s)"
 var DEFAULT_NAME = "com.example.myproject"
+
+// application name: [a-zA-Z0-9_] segments separated by periods (the XP and gradle plugin rule), min 3 characters
+var appNameRegex = regexp.MustCompile("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)*$")
+
+const MIN_APP_NAME_LENGTH = 3
+
+const DESCRIPTOR_KIND_KEY = "kind"
+const DESCRIPTOR_NAME_KEY = "name"
+const DESCRIPTOR_VERSION_KEY = "version"
+
 var DEFAULT_VERSION = "1.0.0-SNAPSHOT"
 var UPSTREAM_NAME = "origin"
 var MARKET_STARTERS_REQUEST = `{
@@ -152,7 +162,6 @@ func ProjectCreateWizard(c *cli.Context, simplified bool) (*common.ProjectData, 
 	gitUrl, starter := ensureGitRepositoryUri(c, &hash, &branch)
 	name = ensureNameArg(c, name)
 	dest = ensureDestination(c, name, simplified)
-	version = ensureVersion(c, version)
 
 	var user, pass string
 	if authString := c.String("auth"); authString != "" {
@@ -163,14 +172,32 @@ func ProjectCreateWizard(c *cli.Context, simplified bool) (*common.ProjectData, 
 	cloneAndProcessRepo(gitUrl, dest, user, pass, branch, hash)
 	fmt.Fprint(os.Stderr, "\n")
 
-	propsFile := filepath.Join(dest, "gradle.properties")
-	processGradleProperties(propsFile, strings.ToLower(name), version)
+	// the project kind is only known once the starter is cloned
+	isCodeless := common.IsCodelessProject(dest)
+	version = ensureVersion(c, version)
+	if isCodeless {
+		// the name and the version go to the application descriptor; XP reads the version as a semantic version
+		descriptorFile := common.FindAppDescriptorFile(dest)
+		err := setAppDescriptorName(descriptorFile, strings.ToLower(name))
+		util.Fatal(err, "Could not set application name in "+common.APP_DESCRIPTOR_FILES[0]+": ")
+		semanticVersion, err := common.ToSemanticVersion(version)
+		util.Fatal(err, "Could not set application version in "+common.APP_DESCRIPTOR_FILES[0]+": ")
+		err = setAppDescriptorVersion(descriptorFile, semanticVersion)
+		util.Fatal(err, "Could not set application version in "+common.APP_DESCRIPTOR_FILES[0]+": ")
+	} else {
+		propsFile := filepath.Join(dest, "gradle.properties")
+		processGradleProperties(propsFile, strings.ToLower(name), version)
+	}
 
 	absDest, err := filepath.Abs(dest)
 	util.Fatal(err, "Error creating project")
 
 	sandboxName := c.String("sandbox")
-	pData, newBox := ensureProjectDataExists(c, dest, sandboxName, "A sandbox is required for your project, create one")
+	noBoxMessage := "A sandbox is required for your project, create one"
+	if isCodeless {
+		noBoxMessage = "Do you want to create a sandbox for your project"
+	}
+	pData, newBox := ensureProjectData(c, dest, sandboxName, noBoxMessage, isCodeless)
 
 	if pData == nil || pData.Sandbox == "" {
 		fmt.Fprintf(os.Stdout, "\nProject created in '%s'\n", absDest)
@@ -195,9 +222,91 @@ func ProjectCreateWizard(c *cli.Context, simplified bool) (*common.ProjectData, 
 
 	fmt.Print("\nYour new Enonic application has been successfully bootstrapped. Deploy it by running:\n\n")
 
-	fmt.Fprintf(os.Stderr, util.FormatImportant("cd %s\nenonic dev\n\n"), dest)
+	if isCodeless {
+		fmt.Fprintf(os.Stderr, util.FormatImportant("cd %s\nenonic project install\n\n"), dest)
+	} else {
+		fmt.Fprintf(os.Stderr, util.FormatImportant("cd %s\nenonic dev\n\n"), dest)
+	}
 
 	return pData, newBox
+}
+
+// setAppDescriptorName sets the top-level `name` in the application descriptor: an existing `name` line is
+// replaced, otherwise the line is inserted right after `kind`.
+func setAppDescriptorName(file, name string) error {
+	return setAppDescriptorField(file, DESCRIPTOR_NAME_KEY, name, DESCRIPTOR_KIND_KEY)
+}
+
+// setAppDescriptorVersion sets the top-level `version` in the application descriptor: an existing `version` line is
+// replaced, otherwise the line is inserted right after `name`, or after `kind` when there is no `name`.
+func setAppDescriptorVersion(file, version string) error {
+	return setAppDescriptorField(file, DESCRIPTOR_VERSION_KEY, version, DESCRIPTOR_NAME_KEY, DESCRIPTOR_KIND_KEY)
+}
+
+func descriptorLineRegex(key string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(key) + `\s*:`)
+}
+
+// setAppDescriptorField sets a top-level scalar field in the application descriptor, keeping the rest of the file
+// (comments, quoting, line endings) untouched. An existing line of the key is replaced, otherwise the line is
+// inserted right after the first of the `after` keys present in the file, or at the top of the document when none is.
+func setAppDescriptorField(file, key, value string, after ...string) error {
+	if file == "" {
+		return fmt.Errorf("application descriptor not found")
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+
+	prefix := ""
+	if bytes.HasPrefix(data, []byte("\xEF\xBB\xBF")) {
+		prefix = "\xEF\xBB\xBF"
+		data = data[3:]
+	}
+	eol := "\n"
+	if bytes.Contains(data, []byte("\r\n")) {
+		eol = "\r\n"
+	}
+
+	lines := strings.Split(string(data), eol)
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	fieldLine := fmt.Sprintf("%s: %q", key, value)
+	keyRegex := descriptorLineRegex(key)
+	replaced := false
+	for i, line := range lines {
+		if keyRegex.MatchString(line) {
+			lines[i] = fieldLine
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		insertAt := 0
+		if len(lines) > 0 && strings.TrimRight(lines[0], " \t") == "---" {
+			insertAt = 1
+		}
+	afterKeys:
+		for _, afterKey := range after {
+			afterRegex := descriptorLineRegex(afterKey)
+			for i, line := range lines {
+				if afterRegex.MatchString(line) {
+					insertAt = i + 1
+					break afterKeys
+				}
+			}
+		}
+		lines = append(lines[:insertAt], append([]string{fieldLine}, lines[insertAt:]...)...)
+	}
+
+	return os.WriteFile(file, []byte(prefix+strings.Join(lines, eol)+eol), info.Mode())
 }
 
 func ensureVersion(c *cli.Context, version string) string {
@@ -297,12 +406,11 @@ func ensureNameArg(c *cli.Context, name string) string {
 		// flag overrides the argument
 		name = flagName
 	}
-	appNameRegex, _ := regexp.Compile("^[a-zA-Z0-9.]{3,}$")
 	var useDefault bool
 
 	var nameValidator = func(val interface{}) error {
 		str := val.(string)
-		if !appNameRegex.MatchString(str) {
+		if len(str) < MIN_APP_NAME_LENGTH || !appNameRegex.MatchString(str) {
 			if force {
 				if str == "" {
 					fmt.Fprintf(os.Stderr, "Name was not supplied. Using default: %s\n", DEFAULT_NAME)
@@ -312,7 +420,7 @@ func ensureNameArg(c *cli.Context, name string) string {
 				useDefault = true
 				return nil
 			}
-			return errors.Errorf("Name '%s' is not valid. It must be min 3 characters long and only contain lowercase letters, digits, and periods [a-z0-9.]", val)
+			return errors.Errorf("Name '%s' is not valid. It must be min %d characters long and consist of letters, digits and underscores [a-zA-Z0-9_] separated by periods, e.g. %s", val, MIN_APP_NAME_LENGTH, DEFAULT_NAME)
 		}
 		return nil
 	}

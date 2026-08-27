@@ -492,7 +492,7 @@ OPTIONS:
 
 Installs an application on all nodes.
 
- $ enonic app install [--url <value>] [--file <value>] [-a <value>] [--cred-file <value>] [-f]
+ $ enonic app install [--url <value>] [--file <value>] [--overwrite] [-a <value>] [--cred-file <value>] [-f]
 
 Options:
 [cols="1,3", options="header"]
@@ -506,6 +506,9 @@ Options:
 |`--file`
 |path to an application file (mutually exclusive with url, used if both are present)
 
+|`--overwrite`
+|install over a codeless application, or over an application whose schema was modified after it was installed, replacing its descriptor and schema (see below)
+
 include::.snippets.adoc[tag=credentials-flags]
 
 |`-f, --force`
@@ -513,6 +516,8 @@ include::.snippets.adoc[tag=credentials-flags]
 |===
 
 include::.snippets.adoc[tag=credentials-flags-notes]
+
+XP refuses to install over an application when the installation would replace something that exists as nodes only: the descriptor and schema of a *codeless application* (installed from a jar without a manifest, see <<dev#codeless-applications, codeless applications>>, or created through the application API), or the schema of any application that was modified through the schema API after it was installed (the modifications would be lost). In that case CLI prints the reason and asks whether to install over the application anyway. With `--overwrite` the application is installed over without asking; in non-interactive mode (`-f`) without `--overwrite` the installation is refused.
 
 .Example installing app from a URL:
 ----
@@ -552,11 +557,14 @@ NOTE: This command requires XP 7.6 or later.
 ----
 $ enonic app list --cred-file path\to\cred-file.json
 
-KEY                            NAME             VERSION          STATE     LOCAL
+KEY                            NAME             VERSION          STATE     LOCAL   CODELESS
 com.enonic.app.contentstudio   Content Studio   5.4.1            started
 com.enonic.app.mytestapp                        1.0.0-SNAPSHOT   stopped   yes
+com.enonic.app.myschemas       My Schemas       1.0.0            started           yes
 com.enonic.app.superhero       Superhero        2.0.5            started
 ----
+
+The `CODELESS` column marks a <<dev#codeless-applications, codeless application>>, which exists as nodes only; XP 8.2 and later report it.
 
 TIP: The table is written to standard output and the progress messages to standard error, so `enonic app list 2>/dev/null` gives you a clean list to pipe into other tools.
 
@@ -573,6 +581,8 @@ $ enonic app list --json --cred-file path\to\cred-file.json
             "version": "2.0.5",
             "state": "started",
             "local": false,
+            "codeless": false,
+            "installedTime": "2026-08-17T10:00:00Z",
             "modifiedTime": "2026-08-17T10:00:00Z",
             "minSystemVersion": "7.7.0",
             "maxSystemVersion": "8",

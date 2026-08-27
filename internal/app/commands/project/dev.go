@@ -22,6 +22,8 @@ var Dev = cli.Command{
 }
 
 func StartDevMode(c *cli.Context) {
+	ensureGradleProject("Dev mode")
+
 	if projectData, _ := ensureProjectDataExists(c, ".", "", "A sandbox is required to run the project in dev mode, "+
 		"do you want to create one"); projectData != nil {
 

@@ -8,7 +8,7 @@ import (
 
 const listEventStream = `id: 018f-1
 event: list
-data: {"applications":[{"displayName":"Superhero","key":"com.enonic.app.superhero","local":false,"maxSystemVersion":"8","minSystemVersion":"7.7.0","modifiedTime":"2026-08-17T10:00:00.000Z","state":"started","url":"https://market.enonic.com/","vendorName":"Enonic AS","vendorUrl":"https://enonic.com","version":"2.0.5"},{"key":"com.enonic.app.local","local":true,"modifiedTime":"2026-08-17T11:00:00.000Z","state":"stopped","version":"1.0.0-SNAPSHOT"}]}
+data: {"applications":[{"displayName":"Superhero","key":"com.enonic.app.superhero","local":false,"maxSystemVersion":"8","minSystemVersion":"7.7.0","modifiedTime":"2026-08-17T10:00:00.000Z","state":"started","url":"https://market.enonic.com/","vendorName":"Enonic AS","vendorUrl":"https://enonic.com","version":"2.0.5"},{"key":"com.enonic.app.local","local":true,"codeless":true,"installedTime":"2026-08-17T09:00:00.000Z","modifiedTime":"2026-08-17T11:00:00.000Z","state":"stopped","version":"1.0.0-SNAPSHOT"}]}
 
 `
 
@@ -44,12 +44,12 @@ func TestReadApplicationList(t *testing.T) {
 	if superhero.VendorName != "Enonic AS" || superhero.VendorUrl != "https://enonic.com" {
 		t.Errorf("unexpected vendor: %q %q", superhero.VendorName, superhero.VendorUrl)
 	}
-	if superhero.ModifiedTime.IsZero() {
+	if superhero.ModifiedTime.IsZero() || !superhero.InstalledTime.IsZero() {
 		t.Error("expected modified time to be parsed")
 	}
 
 	local := result.Applications[1]
-	if !local.Local || local.State != "stopped" || local.DisplayName != "" {
+	if !local.Local || !local.Codeless || local.State != "stopped" || local.DisplayName != "" || local.InstalledTime.IsZero() {
 		t.Errorf("unexpected local application: %+v", local)
 	}
 }
@@ -120,9 +120,9 @@ func TestPrintApplications(t *testing.T) {
 	var out strings.Builder
 	printApplications(&out, result.Applications, false, false)
 
-	expected := "KEY                        NAME        VERSION          STATE     LOCAL\n" +
-		"com.enonic.app.superhero   Superhero   2.0.5            started   \n" +
-		"com.enonic.app.local                   1.0.0-SNAPSHOT   stopped   yes\n"
+	expected := "KEY                        NAME        VERSION          STATE     LOCAL   CODELESS\n" +
+		"com.enonic.app.superhero   Superhero   2.0.5            started           \n" +
+		"com.enonic.app.local                   1.0.0-SNAPSHOT   stopped   yes     yes\n"
 
 	if out.String() != expected {
 		t.Errorf("unexpected table:\n%s\nwant:\n%s", out.String(), expected)
@@ -154,17 +154,17 @@ func TestServerApiListHidesSystemApplications(t *testing.T) {
 
 	var out strings.Builder
 	printApplications(&out, kept, true, false)
-	expected := "KEY                        NAME        VERSION   STATE     LOCAL\n" +
-		"com.enonic.app.superhero   Superhero   2.0.5     started   \n"
+	expected := "KEY                        NAME        VERSION   STATE     LOCAL   CODELESS\n" +
+		"com.enonic.app.superhero   Superhero   2.0.5     started           \n"
 	if out.String() != expected {
 		t.Errorf("unexpected table:\n%s\nwant:\n%s", out.String(), expected)
 	}
 
 	out.Reset()
 	printApplications(&out, apps, true, true)
-	expected = "KEY                        NAME        VERSION   STATE     LOCAL   SYSTEM\n" +
-		"com.enonic.xp.app.main     Main        8.2.0     started           yes\n" +
-		"com.enonic.app.superhero   Superhero   2.0.5     started           \n"
+	expected = "KEY                        NAME        VERSION   STATE     LOCAL   CODELESS   SYSTEM\n" +
+		"com.enonic.xp.app.main     Main        8.2.0     started                      yes\n" +
+		"com.enonic.app.superhero   Superhero   2.0.5     started                      \n"
 	if out.String() != expected {
 		t.Errorf("unexpected table with --all:\n%s\nwant:\n%s", out.String(), expected)
 	}

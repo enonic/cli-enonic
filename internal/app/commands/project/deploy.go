@@ -32,12 +32,15 @@ var Deploy = cli.Command{
 		common.FORCE_FLAG,
 	},
 	Action: func(c *cli.Context) error {
+		ensureGradleProject("Deploy")
+
 		force := common.IsForceMode(c)
 		continuous := c.Bool("continuous")
 		var sandboxName string
 		if c.NArg() > 0 {
 			sandboxName = c.Args().First()
 		}
+
 		if projectData, _ := ensureProjectDataExists(c, ".", sandboxName, "A sandbox is required to deploy the project, "+
 			"do you want to create one"); projectData != nil {
 			sandboxExists := sandbox.Exists(projectData.Sandbox)

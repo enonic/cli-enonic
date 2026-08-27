@@ -6,10 +6,11 @@ import (
 	"cli-enonic/internal/app/util"
 	"cli-enonic/internal/app/util/system"
 	"fmt"
-	"github.com/Masterminds/semver"
-	"github.com/urfave/cli"
 	"os"
 	"path"
+
+	"github.com/Masterminds/semver"
+	"github.com/urfave/cli"
 )
 
 func All() []cli.Command {
@@ -47,14 +48,32 @@ func getOsGradlewFile() string {
 	return gradlewFile
 }
 
+func hasGradleWrapper(prjPath string) bool {
+	_, err := os.Stat(path.Join(prjPath, getOsGradlewFile()))
+	return !os.IsNotExist(err)
+}
+
 func ensureValidProjectFolder(prjPath string) {
-	if _, err := os.Stat(path.Join(prjPath, getOsGradlewFile())); os.IsNotExist(err) {
+	if !hasGradleWrapper(prjPath) && !common.IsCodelessProject(prjPath) {
 		fmt.Fprintln(os.Stderr, "Not a valid project folder")
 		os.Exit(1)
 	}
 }
 
+// ensureGradleProject exits when the current folder is a codeless application, which has no gradle build.
+// The subject names the refused action, e.g. "Build" or "Dev mode".
+func ensureGradleProject(subject string) {
+	if common.IsCodelessProject(".") {
+		fmt.Fprintf(os.Stderr, "%s is not supported for codeless applications. Use 'enonic project install' to build and install the application.\n", subject)
+		os.Exit(1)
+	}
+}
+
 func ensureProjectDataExists(c *cli.Context, prjPath, sandboxName, noBoxMessage string) (*common.ProjectData, bool) {
+	return ensureProjectData(c, prjPath, sandboxName, noBoxMessage, false)
+}
+
+func ensureProjectData(c *cli.Context, prjPath, sandboxName, noBoxMessage string, sandboxOptional bool) (*common.ProjectData, bool) {
 	var newBox bool
 	var sBox *sandbox.Sandbox
 
@@ -76,14 +95,22 @@ func ensureProjectDataExists(c *cli.Context, prjPath, sandboxName, noBoxMessage 
 		// allow project without a sandbox in force mode
 		return projectData, newBox
 	} else if badSandbox || sandboxName != "" {
+		selectBoxMessage := "A sandbox is required for your project, select one or create new"
+		if sandboxOptional {
+			selectBoxMessage = "Select a sandbox to use with the project"
+		}
 		sBox, newBox = sandbox.EnsureSandboxExists(c, sandbox.EnsureSandboxOptions{
 			MinDistroVersion: minDistroVersion,
 			Name:             sandboxName,
 			NoBoxMessage:     noBoxMessage,
-			SelectBoxMessage: "A sandbox is required for your project, select one or create new",
+			SelectBoxMessage: selectBoxMessage,
 			ShowCreateOption: true,
+			ShowSkipOption:   sandboxOptional,
 		})
 		if sBox == nil {
+			if sandboxOptional {
+				return projectData, newBox
+			}
 			return nil, newBox
 		}
 		projectData.Sandbox = sBox.Name
@@ -111,6 +138,15 @@ func ensureProjectDataExists(c *cli.Context, prjPath, sandboxName, noBoxMessage 
 }
 
 func runGradleTask(projectData *common.ProjectData, message string, tasks ...string) {
+	if !hasGradleWrapper(".") {
+		if common.IsCodelessProject(".") {
+			fmt.Fprintln(os.Stderr, "Gradle tasks are not supported for codeless applications. Use 'enonic project install' to build and install the application.")
+		} else {
+			fmt.Fprintln(os.Stderr, "Not a valid project folder")
+		}
+		os.Exit(1)
+	}
+
 	fmt.Fprintln(os.Stderr, message)
 	args := tasks
 	env := os.Environ()

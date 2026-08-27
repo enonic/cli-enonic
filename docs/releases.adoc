@@ -1,5 +1,14 @@
 = Release notes
 
+== CLI v4.2.0
+
+=== Features
+
+* Support for codeless applications: projects with an `enonic.yaml` application descriptor in the project root, a mandatory `cms/cms.yaml` CMS descriptor and no Gradle build. `enonic.yaml` must declare `name`, a semantic `version` (e.g. `1.0.0-SNAPSHOT`) and `minSystemVersion` (`8.2.0` or higher; it is the XP version CLI selects or creates a sandbox for), optionally `maxSystemVersion`. `project install` builds `build/libs/<short name>-<version>.jar` without Gradle and without a manifest, the way XP installs a codeless application: it packs `enonic.yaml`, `enonic.svg` and the schema resources of the `cms/` folder (descriptors and icons of the schema folders, `cms/cms.yaml`, `cms/style/style.yaml` and `cms/i18n/phrases/*.properties`; other files are skipped) and installs it over HTTP into the sandbox linked to the project (starting it in detached mode and waiting for it to become ready when needed, unless the new `--skip-start` flag is given) or, without a linked sandbox, to the active remote. `project deploy` and the other Gradle based commands are not available for codeless applications.
+* `app install` and `project install` accept `--overwrite`: XP refuses to install over a codeless application, or over an application whose schema was modified through the schema API after it was installed, because the persisted descriptor and schema would be replaced. CLI prints the reason and asks whether to install over the application; `--overwrite` installs without asking, and is required in non-interactive mode (`-f`). The same applies through the management APIs of XP 8.2 and later, which refuse such an installation with `409 Conflict`.
+* `app list` shows whether an application is codeless (`CODELESS` column), and `--json` adds `codeless` and `installedTime`, as reported by XP 8.2 and later.
+* `project create` recognises codeless application starters after cloning: the application name and the project version are written to `enonic.yaml` (`name` and `version`) instead of `gradle.properties` and a sandbox is optional (the sandbox selection offers a `Don't use a sandbox` option). For Gradle based projects the version prompt is now shown after the repository is cloned.
+
 == CLI v4.1.4
 
 === Bug fixes

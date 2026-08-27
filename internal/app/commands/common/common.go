@@ -205,6 +205,9 @@ func ReadGradlePropertiesFile(path string) (*properties.Properties, error) {
 }
 
 func ReadProjectDistroVersion(prjPath string) string {
+	if IsCodelessProject(prjPath) {
+		return readCodelessProjectDistroVersion(prjPath)
+	}
 	if props, _ := ReadGradlePropertiesFile(prjPath); props != nil {
 		return props.GetString("xpVersion", MIN_XP_VERSION)
 	} else {
@@ -212,9 +215,28 @@ func ReadProjectDistroVersion(prjPath string) string {
 	}
 }
 
+// readCodelessProjectDistroVersion is the XP version a codeless application needs: the minSystemVersion of its descriptor.
+// Until the descriptor declares a valid one, or when it is below what supports codeless applications (which install
+// refuses), the first XP version supporting codeless applications is assumed
+func readCodelessProjectDistroVersion(prjPath string) string {
+	descriptor, err := ReadAppDescriptor(prjPath)
+	if err != nil || descriptor == nil || descriptor.MinSystemVersion == "" ||
+		ValidateSemanticVersion("minSystemVersion", descriptor.MinSystemVersion) != nil ||
+		compareVersionCores(descriptor.MinSystemVersion, MIN_CODELESS_APP_SYSTEM_VERSION) < 0 {
+		return MIN_CODELESS_APP_SYSTEM_VERSION
+	}
+	return descriptor.MinSystemVersion
+}
+
 func ReadProjectName(prjPath string) string {
 	if props, _ := ReadGradlePropertiesFile(prjPath); props != nil {
-		return props.GetString("projectName", "")
+		if name := props.GetString("projectName", ""); name != "" {
+			return name
+		}
+	}
+	// codeless applications keep their name in the application descriptor
+	if descriptor, err := ReadAppDescriptor(prjPath); err == nil && descriptor != nil {
+		return descriptor.Name
 	}
 	return ""
 }
@@ -572,19 +594,24 @@ func SendRequest(c *cli.Context, req *http.Request, message string) *http.Respon
 	return res
 }
 
+// SendRequestRaw sends the request using the configured TLS/proxy settings without any
+// session handling or re-authentication on 401/403. Useful for polling, where an
+// unauthorized response must not trigger an interactive prompt.
+func SendRequestRaw(c *cli.Context, req *http.Request, timeoutMin time.Duration) (*http.Response, error) {
+	client := createHttpClient(c, timeoutMin)
+	if dpopKeyOf(req) != nil {
+		client = withDpopTransport(client)
+	}
+	return client.Do(req)
+}
+
 func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeoutMin time.Duration) (*http.Response, error) {
 	var isCredFileAbsent bool
 	if c != nil {
 		isCredFileAbsent = resolveCredFilePath(c.String("cred-file")) == ""
 	}
 
-	client := &http.Client{
-		Timeout:       timeoutMin * time.Minute,
-		CheckRedirect: checkRedirect,
-	}
-	if transport := newHttpTransport(c); transport != nil {
-		client.Transport = transport
-	}
+	client := createHttpClient(c, timeoutMin)
 	if dpopKeyOf(req) != nil {
 		client = withDpopTransport(client)
 	}
@@ -768,6 +795,19 @@ func newHttpTransport(c *cli.Context) *http.Transport {
 	return transport
 }
 
+// createHttpClient is the client for the management endpoint: the request timeout, the redirect policy and
+// the remote's proxy and client certificate, if configured
+func createHttpClient(c *cli.Context, timeoutMin time.Duration) *http.Client {
+	client := &http.Client{
+		Timeout:       timeoutMin * time.Minute,
+		CheckRedirect: checkRedirect,
+	}
+	if transport := newHttpTransport(c); transport != nil {
+		client.Transport = transport
+	}
+	return client
+}
+
 func StartSpinner(message string) {
 	spin.Prefix = message
 	spin.FinalMSG = "\r" + message + "..." //r fixes empty spaces before final msg on windows
@@ -788,7 +828,11 @@ func copyBody(req *http.Request) io.ReadCloser {
 }
 
 func ParseResponse(resp *http.Response, target interface{}) {
-	enonicErr, err := ParseResponseCustom(resp, target)
+	ExitOnResponseError(ParseResponseCustom(resp, target))
+}
+
+// ExitOnResponseError reports what ParseResponseCustom returned and exits on an error of XP or of the parsing
+func ExitOnResponseError(enonicErr *EnonicError, err error) {
 	if enonicErr != nil {
 		fmt.Fprintf(os.Stderr, "Failure: %s\n", enonicErr.Message)
 		os.Exit(1)

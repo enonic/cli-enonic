@@ -31,6 +31,7 @@ func All() []cli.Command {
 }
 
 var CREATE_NEW_BOX = "Create new sandbox"
+var SKIP_BOX = "Don't use a sandbox"
 
 type SandboxData struct {
 	Distro string `toml:"distro"`
@@ -135,7 +136,7 @@ func filterSandboxes(vs []os.FileInfo, sandboxDir, minDistroVersion string) []*S
 				continue
 			}
 			distroVer, _ := semver.NewVersion(parseDistroVersion(sandboxData.Distro, false))
-			if distroVer == nil || minDistroVer == nil || !distroVer.LessThan(minDistroVer) {
+			if distroVer == nil || minDistroVer == nil || !releaseOfSnapshot(distroVer).LessThan(minDistroVer) {
 				vsf = append(vsf, sandboxData)
 			}
 		} else {
@@ -179,35 +180,49 @@ func Exists(name string) bool {
 	}
 }
 
-func AskToStartSandbox(c *cli.Context, sandbox string) {
+// AskToStartSandbox offers to start the sandbox. It is started in detached mode only when the
+// --continuous flag is set (to release the terminal window). Returns true if the sandbox is running afterwards.
+func AskToStartSandbox(c *cli.Context, sandbox string) bool {
+	return askToStartSandbox(c, sandbox, c.Bool("continuous"))
+}
+
+// AskToStartSandboxDetached offers to start the sandbox in detached mode regardless of flags.
+// Returns true if the sandbox is running afterwards (was already running or has just been started).
+func AskToStartSandboxDetached(c *cli.Context, sandbox string) bool {
+	return askToStartSandbox(c, sandbox, true)
+}
+
+func askToStartSandbox(c *cli.Context, sandbox string, detach bool) bool {
 	rData := common.ReadRuntimeData()
 	processRunning := common.VerifyRuntimeData(&rData)
 	force := common.IsForceMode(c)
 	devMode := !c.Bool("prod")
 	debug := c.Bool("debug")
-	continuous := c.Bool("continuous")
 
 	sandboxData := ReadSandboxData(sandbox)
 	if !processRunning {
 		if force || util.PromptBool(fmt.Sprintf("Do you want to start sandbox '%s'", sandbox), true) {
-			// detach in continuous mode to release terminal window
-			err, _ := StartSandbox(c, sandboxData, continuous, devMode, debug, common.HTTP_PORT)
+			err, _ := StartSandbox(c, sandboxData, detach, devMode, debug, common.HTTP_PORT)
 			util.Fatal(err, "")
+			return true
 		}
+		return false
 
 	} else if rData.Running != sandbox {
 		// Ask to stop running box if it differs from project selected only
 		if force || util.PromptBool(fmt.Sprintf("Do you want to stop running sandbox '%s' and start '%s' instead", rData.Running, sandbox),
 			true) {
 			StopSandbox(rData)
-			// detach in continuous mode to release terminal window
-			err, _ := StartSandbox(c, sandboxData, continuous, devMode, debug, common.HTTP_PORT)
+			err, _ := StartSandbox(c, sandboxData, detach, devMode, debug, common.HTTP_PORT)
 			util.Fatal(err, "")
+			return true
 		}
+		return false
 
 	} else {
 		// Desired sandbox is already running, just give a heads up about  --prod and --debug params
 		color.New(color.FgCyan).Fprintf(os.Stderr, "Sandbox '%s' is already running. --prod and --debug parameters ignored\n\n", sandbox)
+		return true
 	}
 }
 
@@ -227,7 +242,9 @@ type EnsureSandboxOptions struct {
 	SelectBoxMessage   string
 	ShowSuccessMessage bool
 	ShowCreateOption   bool
-	ExcludeSandboxes   []string
+	// ShowSkipOption adds a "Don't use a sandbox" item to the select; choosing it returns nil without error
+	ShowSkipOption   bool
+	ExcludeSandboxes []string
 }
 
 func EnsureSandboxExists(c *cli.Context, options EnsureSandboxOptions) (*Sandbox, bool) {
@@ -278,6 +295,10 @@ func EnsureSandboxExists(c *cli.Context, options EnsureSandboxOptions) (*Sandbox
 		selectOptions = append(selectOptions, CREATE_NEW_BOX)
 		selectSandboxes = append(selectSandboxes, nil)
 	}
+	if options.ShowSkipOption {
+		selectOptions = append(selectOptions, SKIP_BOX)
+		selectSandboxes = append(selectSandboxes, nil)
+	}
 	var boxName, defaultBox string
 	osWithArch := util.GetCurrentOsWithArch()
 	for i, box := range existingBoxes {
@@ -303,6 +324,9 @@ func EnsureSandboxExists(c *cli.Context, options EnsureSandboxOptions) (*Sandbox
 	if name == CREATE_NEW_BOX {
 		newBox := SandboxCreateWizard(c, "", "", "", options.MinDistroVersion, false, options.ShowSuccessMessage, force)
 		return newBox, true
+	}
+	if name == SKIP_BOX {
+		return nil, false
 	}
 
 	return selectSandboxes[selectIndex], false

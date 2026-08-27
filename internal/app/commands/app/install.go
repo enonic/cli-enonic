@@ -18,6 +18,14 @@ import (
 	"time"
 )
 
+// OVERWRITE_FLAG sends XP's force: without it XP refuses to install over what exists as nodes only, a codeless application
+// (its descriptor and schema are replaced) or an application whose schema was modified through the schema API after it
+// was installed (the modifications are lost). The flag is shared with 'project install'.
+var OVERWRITE_FLAG = cli.BoolFlag{
+	Name:  "overwrite",
+	Usage: "Install over a codeless application, or an application whose schema was modified after it was installed, replacing its descriptor and schema",
+}
+
 var Install = cli.Command{
 	Name:    "install",
 	Aliases: []string{"i"},
@@ -36,6 +44,7 @@ var Install = cli.Command{
 			Usage: "SHA-512 checksum of the application at --url, in hex. The server refuses the application " +
 				"when what it downloads does not match",
 		},
+		OVERWRITE_FLAG,
 		common.FORCE_FLAG,
 	}, common.AUTH_AND_TLS_FLAGS...)),
 	Action: func(c *cli.Context) error {
@@ -52,26 +61,60 @@ var Install = cli.Command{
 }
 
 func installApp(c *cli.Context, file, url string) InstallResult {
-	server := common.ServerApis(c)
-	req := createInstallRequest(c, file, url, server)
+	overwrite := c.Bool(OVERWRITE_FLAG.Name)
+	result := sendInstallRequest(c, file, url, overwrite)
 
-	resp := common.SendRequest(c, req, fmt.Sprintf("Installing \"%s\"", file))
-
-	var result InstallResult
-	if server {
-		var info ApplicationInfo
-		common.ParseResponse(resp, &info)
-		result.ApplicationInstalledJson.Application = info.installed()
-	} else {
-		common.ParseResponse(resp, &result)
-	}
-	if fail := result.Failure; fail != "" {
+	if result.ForceRequired && !overwrite {
+		// XP refuses to replace what exists as nodes only (see OVERWRITE_FLAG); the same request with force installs
+		fmt.Fprintln(os.Stderr, result.Failure)
+		if common.IsForceMode(c) {
+			fmt.Fprintf(os.Stderr, "Run with --%s to install over it.\n", OVERWRITE_FLAG.Name)
+		} else if util.PromptBool("Install over it", false) {
+			result = sendInstallRequest(c, file, url, true)
+		}
+	} else if fail := result.Failure; fail != "" {
 		fmt.Fprintln(os.Stderr, fail)
-	} else {
+	}
+	if result.Failure == "" {
 		fmt.Fprintln(os.Stderr, "Done")
 	}
 	fmt.Fprintln(os.Stdout, util.PrettyPrintJSON(result))
 
+	return result
+}
+
+func sendInstallRequest(c *cli.Context, file, url string, force bool) InstallResult {
+	server := common.ServerApis(c)
+	req := createInstallRequest(c, file, url, server, force)
+
+	target := file
+	if target == "" {
+		target = url
+	}
+	resp := common.SendRequest(c, req, fmt.Sprintf("Installing \"%s\"", target))
+
+	if server {
+		return parseServerInstallResponse(resp)
+	}
+	var result InstallResult
+	common.ParseResponse(resp, &result)
+	return result
+}
+
+// parseServerInstallResponse reads the answer of the management API to an installation: the installed application,
+// or the refusal to install over what exists as nodes only, which the management API answers with 409 Conflict and
+// the legacy endpoint reports as forceRequired; see OVERWRITE_FLAG
+func parseServerInstallResponse(resp *http.Response) InstallResult {
+	var result InstallResult
+	var info ApplicationInfo
+	enonicErr, err := common.ParseResponseCustom(resp, &info)
+	if enonicErr != nil && resp.StatusCode == http.StatusConflict {
+		result.Failure = enonicErr.Message
+		result.ForceRequired = true
+		return result
+	}
+	common.ExitOnResponseError(enonicErr, err)
+	result.ApplicationInstalledJson.Application = info.installed()
 	return result
 }
 
@@ -143,9 +186,25 @@ func ensureFileFlag(c *cli.Context) string {
 	return util.PromptProjectJar(c.String("file"), common.IsForceMode(c))
 }
 
-func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool) *http.Request {
-	body := new(bytes.Buffer)
-	var baseUrl, contentType string
+// createInstallRequest is the install request: server picks the server APIs (XP 8.2 and later) over the legacy
+// endpoints, force is XP's force (see OVERWRITE_FLAG), and the --sha512 checksum goes along with a --url
+func createInstallRequest(c *cli.Context, filePath, urlParam string, server, force bool) *http.Request {
+	var sha512 *string
+	if c.IsSet("sha512") {
+		checksum := sha512Flag(c)
+		sha512 = &checksum
+	}
+	baseUrl, contentType, body := createInstallBody(filePath, urlParam, server, force, sha512)
+	req := common.CreateRequest(c, "POST", baseUrl, body)
+	req.Header.Set("Content-Type", contentType)
+	return req
+}
+
+// createInstallBody builds the body of the install request: a multipart form with the jar (and the force field when
+// set) for app/install, a JSON document with the URL (and force, and the sha512 checksum when given) for
+// app/installUrl. With server, the server API paths are used instead.
+func createInstallBody(filePath, urlParam string, server, force bool, sha512 *string) (baseUrl, contentType string, body *bytes.Buffer) {
+	body = new(bytes.Buffer)
 
 	if filePath != "" {
 		baseUrl = "app/install"
@@ -160,6 +219,9 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool
 		writer := multipart.NewWriter(body)
 		part, _ := writer.CreateFormFile("file", filepath.Base(file.Name()))
 		io.Copy(part, file)
+		if force {
+			writer.WriteField("force", "true")
+		}
 		contentType = writer.FormDataContentType()
 		writer.Close()
 	} else if urlParam != "" {
@@ -168,20 +230,20 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool
 			baseUrl = common.ServerApiPath("app", "pull")
 		}
 		contentType = "application/json"
-		params := map[string]string{
+		params := map[string]any{
 			"URL": urlParam,
 		}
-		if c.IsSet("sha512") {
-			params["sha512"] = sha512Flag(c)
+		if sha512 != nil {
+			params["sha512"] = *sha512
+		}
+		if force {
+			params["force"] = true
 		}
 		json.NewEncoder(body).Encode(params)
 	} else {
 		panic("Either file or URL is required")
 	}
-
-	req := common.CreateRequest(c, "POST", baseUrl, body)
-	req.Header.Set("Content-Type", contentType)
-	return req
+	return baseUrl, contentType, body
 }
 
 type InstallResult struct {
@@ -189,6 +251,9 @@ type InstallResult struct {
 		Application InstalledApplication
 	}
 	Failure string
+	// ForceRequired is set by XP when the installation was refused because it replaces what exists as nodes only;
+	// the same request with force installs, see OVERWRITE_FLAG
+	ForceRequired bool
 }
 
 type InstalledApplication struct {
@@ -199,12 +264,15 @@ type InstalledApplication struct {
 	Local            bool
 	MaxSystemVersion string
 	MinSystemVersion string
+	InstalledTime    time.Time `json:",omitzero"`
 	ModifiedTime     time.Time
 	State            string
 	Url              string
 	VendorName       string
 	VendorUrl        string
 	Version          string
+	// Codeless is set for an application installed from a jar without a manifest, see OVERWRITE_FLAG
+	Codeless bool
 }
 
 func (info ApplicationInfo) installed() InstalledApplication {
@@ -215,11 +283,13 @@ func (info ApplicationInfo) installed() InstalledApplication {
 		Local:            app.Local,
 		MaxSystemVersion: app.MaxSystemVersion,
 		MinSystemVersion: app.MinSystemVersion,
+		InstalledTime:    app.InstalledTime,
 		ModifiedTime:     app.ModifiedTime,
 		State:            app.State,
 		Url:              app.Url,
 		VendorName:       app.VendorName,
 		VendorUrl:        app.VendorUrl,
 		Version:          app.Version,
+		Codeless:         app.Codeless,
 	}
 }
