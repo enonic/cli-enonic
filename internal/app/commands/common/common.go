@@ -160,6 +160,8 @@ func ValidateCompatFlag(c *cli.Context) error {
 
 type ProjectData struct {
 	Sandbox string `toml:"sandbox"`
+	// Name is the application name (Bundle-SymbolicName) of a Static application; empty for gradle projects
+	Name string `toml:"name,omitempty"`
 }
 
 type RuntimeData struct {
@@ -205,6 +207,9 @@ func ReadGradlePropertiesFile(path string) (*properties.Properties, error) {
 }
 
 func ReadProjectDistroVersion(prjPath string) string {
+	if IsStaticProject(prjPath) {
+		return STATIC_APP_XP_VERSION
+	}
 	if props, _ := ReadGradlePropertiesFile(prjPath); props != nil {
 		return props.GetString("xpVersion", MIN_XP_VERSION)
 	} else {
@@ -214,9 +219,12 @@ func ReadProjectDistroVersion(prjPath string) string {
 
 func ReadProjectName(prjPath string) string {
 	if props, _ := ReadGradlePropertiesFile(prjPath); props != nil {
-		return props.GetString("projectName", "")
+		if name := props.GetString("projectName", ""); name != "" {
+			return name
+		}
 	}
-	return ""
+	// Static applications keep their name in the .enonic project file
+	return ReadProjectData(prjPath).Name
 }
 
 func WriteProjectData(data *ProjectData, prjPath string) {
@@ -572,19 +580,24 @@ func SendRequest(c *cli.Context, req *http.Request, message string) *http.Respon
 	return res
 }
 
+// SendRequestRaw sends the request using the configured TLS/proxy settings without any
+// session handling or re-authentication on 401/403. Useful for polling, where an
+// unauthorized response must not trigger an interactive prompt.
+func SendRequestRaw(c *cli.Context, req *http.Request, timeoutMin time.Duration) (*http.Response, error) {
+	client := createHttpClient(c, timeoutMin)
+	if dpopKeyOf(req) != nil {
+		client = withDpopTransport(client)
+	}
+	return client.Do(req)
+}
+
 func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeoutMin time.Duration) (*http.Response, error) {
 	var isCredFileAbsent bool
 	if c != nil {
 		isCredFileAbsent = resolveCredFilePath(c.String("cred-file")) == ""
 	}
 
-	client := &http.Client{
-		Timeout:       timeoutMin * time.Minute,
-		CheckRedirect: checkRedirect,
-	}
-	if transport := newHttpTransport(c); transport != nil {
-		client.Transport = transport
-	}
+	client := createHttpClient(c, timeoutMin)
 	if dpopKeyOf(req) != nil {
 		client = withDpopTransport(client)
 	}
@@ -766,6 +779,19 @@ func newHttpTransport(c *cli.Context) *http.Transport {
 		transport.Proxy = http.ProxyURL(&activeRemote.Proxy.URL)
 	}
 	return transport
+}
+
+// createHttpClient is the client for the management endpoint: the request timeout, the redirect policy and
+// the remote's proxy and client certificate, if configured
+func createHttpClient(c *cli.Context, timeoutMin time.Duration) *http.Client {
+	client := &http.Client{
+		Timeout:       timeoutMin * time.Minute,
+		CheckRedirect: checkRedirect,
+	}
+	if transport := newHttpTransport(c); transport != nil {
+		client.Transport = transport
+	}
+	return client
 }
 
 func StartSpinner(message string) {
