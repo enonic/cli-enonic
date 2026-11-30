@@ -13,7 +13,7 @@ import (
 
 type discoveryOptions struct {
 	resource      func(origin string) string
-	challenge     bool
+	noChallenge   bool
 	metadataPath  string
 	asMetadataUrl string
 }
@@ -33,8 +33,8 @@ func discoveryServer(t *testing.T, opts discoveryOptions) *httptest.Server {
 		issuer := server.URL + "/_/idprovider/enonic-cloud"
 		switch r.URL.Path {
 		case "/":
-			if opts.challenge {
-				w.Header().Add("WWW-Authenticate", `Basic realm="xp"`)
+			w.Header().Add("WWW-Authenticate", `Basic realm="xp"`)
+			if !opts.noChallenge {
 				w.Header().Add("WWW-Authenticate", `Bearer resource_metadata="`+server.URL+opts.metadataPath+`"`)
 			}
 			w.WriteHeader(http.StatusUnauthorized)
@@ -104,7 +104,7 @@ func TestDiscoverEndpointsAndLogin(t *testing.T) {
 }
 
 func TestDiscoverEndpointsFromChallenge(t *testing.T) {
-	server := discoveryServer(t, discoveryOptions{challenge: true, metadataPath: "/metadata/elsewhere"})
+	server := discoveryServer(t, discoveryOptions{metadataPath: "/metadata/elsewhere"})
 	mgmtUrl, _ := url.Parse(server.URL)
 
 	endpoints, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
@@ -144,8 +144,63 @@ func TestDiscoverEndpointsNotServed(t *testing.T) {
 	defer server.Close()
 	mgmtUrl, _ := url.Parse(server.URL)
 
-	if _, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl); !errors.Is(err, ErrNoDiscovery) {
-		t.Fatalf("expected ErrNoDiscovery, got %v", err)
+	_, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if !errors.Is(err, ErrNoDiscovery) || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected ErrNoDiscovery naming the 404, got %v", err)
+	}
+}
+
+// The well-known location is served here, but without the challenge naming it nothing is guessed
+func TestDiscoverEndpointsWithoutChallenge(t *testing.T) {
+	server := discoveryServer(t, discoveryOptions{noChallenge: true})
+	mgmtUrl, _ := url.Parse(server.URL)
+
+	_, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if !errors.Is(err, ErrNoDiscovery) || !strings.Contains(err.Error(), `Basic realm="xp"`) {
+		t.Fatalf("expected ErrNoDiscovery naming the challenges, got %v", err)
+	}
+}
+
+func TestDiscoverEndpointsWithoutAnyChallenge(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	mgmtUrl, _ := url.Parse(server.URL)
+
+	_, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if !errors.Is(err, ErrNoDiscovery) || !strings.Contains(err.Error(), "without a WWW-Authenticate challenge") {
+		t.Fatalf("expected ErrNoDiscovery for a bare 401, got %v", err)
+	}
+}
+
+func TestDiscoverEndpointsUnreachable(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	mgmtUrl, _ := url.Parse(server.URL)
+	server.Close()
+
+	_, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if err == nil || errors.Is(err, ErrNoDiscovery) || !strings.Contains(err.Error(), "cannot reach") {
+		t.Fatalf("expected the connection error, got %v", err)
+	}
+}
+
+func TestDiscoverEndpointsMetadataNotServed(t *testing.T) {
+	server := discoveryServer(t, discoveryOptions{})
+	mgmtUrl, _ := url.Parse(server.URL)
+	missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("WWW-Authenticate", `Bearer resource_metadata="`+server.URL+`/nowhere"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer missing.Close()
+	missingUrl, _ := url.Parse(missing.URL)
+
+	if _, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl); err != nil {
+		t.Fatal(err)
+	}
+	_, err := DiscoverEndpoints(http.DefaultClient, missingUrl)
+	if err == nil || !strings.Contains(err.Error(), server.URL+"/nowhere") {
+		t.Fatalf("expected the metadata url to be named, got %v", err)
 	}
 }
 

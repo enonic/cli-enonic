@@ -64,7 +64,7 @@ var Login = cli.Command{
 			endpoints, err = common.DiscoverEndpoints(client, &mgmtUrl)
 		}
 		if errors.Is(err, common.ErrNoDiscovery) {
-			return cli.NewExitError(fmt.Sprintf("%s does not advertise a login server. Device login needs XP 8.2 or later.", mgmtUrl.String()), 1)
+			return cli.NewExitError(fmt.Sprintf("Could not find where to log in to %s: %v\nLogin needs XP 8.2 or later.", common.TargetLabel(target), err), 1)
 		} else if err != nil {
 			return cli.NewExitError(fmt.Sprintf("Could not find where to log in to %s: %v", common.TargetLabel(target), err), 1)
 		}
