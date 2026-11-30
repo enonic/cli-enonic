@@ -77,6 +77,7 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 		Authorization:       asm.AuthorizationEndpoint,
 		DeviceAuthorization: asm.DeviceAuthorizationEndpoint,
 		Token:               asm.TokenEndpoint,
+		ClientId:            cliClientId(),
 		Resource:            mgmtKey(mgmtUrl),
 	}, nil
 }

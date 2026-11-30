@@ -21,6 +21,17 @@ import (
 // XP registers the Enonic CLI under this client id with the system ID provider (XP 8.2+)
 const CLI_CLIENT_ID = "enonic-cli"
 
+// CLI_CLIENT_ID_ENV_VAR names another client id to log in with, for an authorization server where the CLI is
+// registered under an id of that server's choosing, such as Auth0
+const CLI_CLIENT_ID_ENV_VAR = "ENONIC_CLI_CLIENT_ID"
+
+func cliClientId() string {
+	if id := strings.TrimSpace(os.Getenv(CLI_CLIENT_ID_ENV_VAR)); id != "" {
+		return id
+	}
+	return CLI_CLIENT_ID
+}
+
 // CLI_SCOPE is the scope the CLI asks for when it logs in: XP's scope for everything, which its management APIs accept
 // for every operation. A token without a scope is refused there.
 const CLI_SCOPE = "admin"
@@ -35,18 +46,30 @@ type OAuthEndpoints struct {
 	// offer it
 	DeviceAuthorization string
 	Token               string
+	// ClientId is the client id the CLI logs in with
+	ClientId string
 	// Resource is the management endpoint the token is asked for (RFC 8707), empty for the ID provider's
 	// default audience
 	Resource string
 }
 
+// clientId is the client id to log in with: the one discovery chose, or XP's
+func (e *OAuthEndpoints) clientId() string {
+	if e.ClientId != "" {
+		return e.ClientId
+	}
+	return CLI_CLIENT_ID
+}
+
 // Access token obtained through device login, kept per management endpoint
 type AccessToken struct {
 	TokenEndpoint string `json:"tokenEndpoint"`
-	Resource      string `json:"resource,omitempty"`
-	AccessToken   string `json:"accessToken"`
-	RefreshToken  string `json:"refreshToken,omitempty"`
-	ExpiresAt     int64  `json:"expiresAt"`
+	// ClientId is the client id the token was issued to, empty for one saved before it was kept
+	ClientId     string `json:"clientId,omitempty"`
+	Resource     string `json:"resource,omitempty"`
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken,omitempty"`
+	ExpiresAt    int64  `json:"expiresAt"`
 }
 
 func (t *AccessToken) isExpired() bool {
@@ -124,7 +147,7 @@ func StartDeviceLogin(client *http.Client, endpoints *OAuthEndpoints) (*DeviceCo
 		oauthError
 		DeviceCode
 	}
-	form := url.Values{"client_id": {CLI_CLIENT_ID}, "scope": {CLI_SCOPE}}
+	form := url.Values{"client_id": {endpoints.clientId()}, "scope": {CLI_SCOPE}}
 	if endpoints.Resource != "" {
 		form.Set("resource", endpoints.Resource)
 	}
@@ -150,7 +173,7 @@ func PollDeviceLogin(client *http.Client, endpoints *OAuthEndpoints, code *Devic
 	form := url.Values{
 		"grant_type":  {DEVICE_CODE_GRANT_TYPE},
 		"device_code": {code.DeviceCode},
-		"client_id":   {CLI_CLIENT_ID},
+		"client_id":   {endpoints.clientId()},
 	}
 	if endpoints.Resource != "" {
 		form.Set("resource", endpoints.Resource)
@@ -196,10 +219,11 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if token.RefreshToken == "" {
 		return nil, &loginRejectedError{errors.New("access token expired")}
 	}
+	endpoints := &OAuthEndpoints{Token: token.TokenEndpoint, ClientId: token.ClientId, Resource: token.Resource}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {token.RefreshToken},
-		"client_id":     {CLI_CLIENT_ID},
+		"client_id":     {endpoints.clientId()},
 	}
 	if token.Resource != "" {
 		form.Set("resource", token.Resource)
@@ -211,7 +235,7 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if res.Error != "" {
 		return nil, &loginRejectedError{res.asError()}
 	}
-	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource}, &res)
+	refreshed, err := newAccessToken(endpoints, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +252,7 @@ func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken
 	}
 	return &AccessToken{
 		TokenEndpoint: endpoints.Token,
+		ClientId:      endpoints.clientId(),
 		Resource:      endpoints.Resource,
 		AccessToken:   res.AccessToken,
 		RefreshToken:  res.RefreshToken,
