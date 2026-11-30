@@ -17,7 +17,6 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
       ARTIFACTORY_REPO_USERNAME: ci
       ARTIFACTORY_REPO_SECRET: ${{ secrets.ARTIFACTORY_PASSWORD }}
 
@@ -35,11 +34,11 @@ jobs:
           if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "npm-tag=latest" >> "$GITHUB_OUTPUT"
             echo "### Final release $VERSION" >> "$GITHUB_STEP_SUMMARY"
-            echo "GitHub Latest, npm \`latest\`, Snap \`stable\`, Homebrew, Scoop" >> "$GITHUB_STEP_SUMMARY"
+            echo "GitHub Latest, npm \`latest\`, Homebrew, Scoop" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "npm-tag=beta" >> "$GITHUB_OUTPUT"
             echo "### Prerelease $VERSION" >> "$GITHUB_STEP_SUMMARY"
-            echo "GitHub prerelease, npm \`beta\`, Snap \`beta\`. Homebrew and Scoop are skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "GitHub prerelease, npm \`beta\`. Homebrew and Scoop are skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Set up Go
@@ -50,13 +49,11 @@ jobs:
       - name: Test
         run: go test -v ./...
 
-      - name: Install Snapcraft
-        uses: samuelmeuli/action-snapcraft@v3
-
       - name: GoReleaser Action
         uses: goreleaser/goreleaser-action@v7
         with:
-          args: release --clean --parallelism=1
+          # Snap Store credentials expired, see #725
+          args: release --clean --parallelism=1 --skip=snapcraft
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLI_TOKEN: ${{ secrets.CLI_TOKEN }}
