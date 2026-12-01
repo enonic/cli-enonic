@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/urfave/cli"
@@ -54,6 +55,64 @@ func TestAppRequests_ServerApi(t *testing.T) {
 	} {
 		if path != want {
 			t.Errorf("got %s, want %s", path, want)
+		}
+	}
+}
+
+func installContext(t *testing.T, args ...string) *cli.Context {
+	set := flag.NewFlagSet("test", 0)
+	for _, f := range Install.Flags {
+		f.Apply(set)
+	}
+	if err := set.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return cli.NewContext(nil, set, nil)
+}
+
+func TestInstallSendsTheChecksum(t *testing.T) {
+	isolateEnonicHome(t)
+	sha := strings.Repeat("Ab", 64)
+	for _, server := range []bool{true, false} {
+		c := installContext(t, "--url", "https://repo.example/app.jar", "--sha512", " "+sha+" ")
+		if err := validateSha512(c); err != nil {
+			t.Fatal(err)
+		}
+		var params map[string]string
+		if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server).Body).Decode(&params); err != nil {
+			t.Fatal(err)
+		}
+		if params["URL"] != "https://repo.example/app.jar" || params["sha512"] != strings.ToLower(sha) {
+			t.Fatalf("server=%v: unexpected params %v", server, params)
+		}
+	}
+}
+
+func TestInstallWithoutChecksumSendsNone(t *testing.T) {
+	isolateEnonicHome(t)
+	c := installContext(t, "--url", "https://repo.example/app.jar")
+	var params map[string]string
+	if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", true).Body).Decode(&params); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := params["sha512"]; ok {
+		t.Fatalf("unexpected sha512 in %v", params)
+	}
+}
+
+func TestInstallRefusesABadChecksum(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--file", "app.jar", "--sha512", strings.Repeat("a", 128)}, "needs --url"},
+		{[]string{"--url", "https://repo.example/app.jar", "--sha512", strings.Repeat("a", 127)}, "128 hex"},
+		{[]string{"--url", "https://repo.example/app.jar", "--sha512", strings.Repeat("g", 128)}, "128 hex"},
+	}
+	for _, tc := range cases {
+		err := validateSha512(installContext(t, tc.args...))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: expected an error with %q, got %v", tc.args, tc.want, err)
 		}
 	}
 }

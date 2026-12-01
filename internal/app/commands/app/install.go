@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -31,9 +32,17 @@ var Install = cli.Command{
 			Name:  "file",
 			Usage: "Application file",
 		},
+		cli.StringFlag{
+			Name: "sha512",
+			Usage: "SHA-512 checksum of the application at --url, in hex. The server refuses the application " +
+				"when what it downloads does not match",
+		},
 		common.FORCE_FLAG,
 	}, common.AUTH_AND_TLS_FLAGS...)),
 	Action: func(c *cli.Context) error {
+		if err := validateSha512(c); err != nil {
+			return cli.NewExitError(err.Error(), 1)
+		}
 
 		file, url := ensureURLOrFileFlag(c)
 
@@ -73,6 +82,29 @@ func InstallFromFile(c *cli.Context, file string) InstallResult {
 
 func InstallFromUrl(c *cli.Context, url string) InstallResult {
 	return installApp(c, "", url)
+}
+
+var sha512Hex = regexp.MustCompile(`^[0-9a-f]{128}$`)
+
+// sha512Flag is the --sha512 checksum in the lower case hex XP takes, empty when not given
+func sha512Flag(c *cli.Context) string {
+	return strings.ToLower(strings.TrimSpace(c.String("sha512")))
+}
+
+// validateSha512 refuses a checksum that is not a SHA-512 in hex, or one given without --url: the CLI uploads a
+// --file itself, so there is nothing for the server to check
+func validateSha512(c *cli.Context) error {
+	sha := sha512Flag(c)
+	if sha == "" {
+		return nil
+	}
+	if strings.TrimSpace(c.String("url")) == "" {
+		return errors.New("--sha512 is the checksum of the application at --url, and needs --url")
+	}
+	if !sha512Hex.MatchString(sha) {
+		return errors.New("--sha512 must be a SHA-512 checksum: 128 hex characters")
+	}
+	return nil
 }
 
 func ensureURLOrFileFlag(c *cli.Context) (string, string) {
@@ -142,6 +174,9 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool
 		contentType = "application/json"
 		params := map[string]string{
 			"URL": urlParam,
+		}
+		if sha := sha512Flag(c); sha != "" {
+			params["sha512"] = sha
 		}
 		json.NewEncoder(body).Encode(params)
 	} else {
