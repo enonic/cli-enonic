@@ -599,6 +599,8 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 			// a token issued elsewhere cannot be refreshed here, and a password prompt is no use in automation
 			if res.StatusCode == http.StatusUnauthorized {
 				fmt.Fprintf(os.Stderr, "The token in %s was not accepted by %s.\n", CLI_TOKEN_ENV_VAR, remote.GetActiveRemote().Url.String())
+			} else if missing := MissingScope(res); missing != "" {
+				fmt.Fprintf(os.Stderr, "The token in %s lacks the scope this operation needs: %s\n", CLI_TOKEN_ENV_VAR, missing)
 			} else {
 				fmt.Fprintf(os.Stderr, "The token in %s has no access to this operation.\n", CLI_TOKEN_ENV_VAR)
 			}
@@ -619,6 +621,13 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 				os.Exit(1)
 			} else if res.StatusCode == http.StatusUnauthorized {
 				fmt.Fprintln(os.Stderr, "Access token was not accepted. Run 'enonic login' to log in again, or 'enonic logout' to use password authentication.")
+			} else if missing := MissingScope(res); missing != "" {
+				held := ""
+				if _, token := storedToken(remote.GetActiveRemote()); token != nil {
+					held = token.Scope
+				}
+				fmt.Fprintf(os.Stderr, "Your login lacks the scope this operation needs: %s\nTo get it, run: %s\n", missing,
+					loginWithScopeHint(held, missing))
 			} else {
 				fmt.Fprintln(os.Stderr, "Logged in user has no access. Run 'enonic logout' to use password authentication.")
 			}

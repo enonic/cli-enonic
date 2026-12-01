@@ -21,8 +21,8 @@ import (
 // XP registers the Enonic CLI under this client id with the system ID provider (XP 8.2+)
 const CLI_CLIENT_ID = "enonic-cli"
 
-// CLI_SCOPE is the scope the CLI asks for when it logs in: XP's scope for everything, which its management APIs accept
-// for every operation. A token without a scope is refused there.
+// CLI_SCOPE is the scope the CLI asks for when 'enonic login' names none: XP's scope for everything, which its
+// management APIs accept for every operation
 const CLI_SCOPE = "admin"
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
@@ -38,6 +38,8 @@ type OAuthEndpoints struct {
 	// Resource is the management endpoint the token is asked for (RFC 8707), empty for the ID provider's
 	// default audience
 	Resource string
+	// Scope is the space separated scopes to ask for, CLI_SCOPE when empty
+	Scope string
 }
 
 // Access token obtained through device login, kept per management endpoint
@@ -47,10 +49,36 @@ type AccessToken struct {
 	AccessToken   string `json:"accessToken"`
 	RefreshToken  string `json:"refreshToken,omitempty"`
 	ExpiresAt     int64  `json:"expiresAt"`
+	// Scope is the space separated scopes the login was granted, empty when the server did not say
+	Scope string `json:"scope,omitempty"`
 }
 
 func (t *AccessToken) isExpired() bool {
 	return time.Now().Add(time.Minute).Unix() > t.ExpiresAt
+}
+
+// RequestedScope is the space separated scopes a login asks for
+func (e *OAuthEndpoints) RequestedScope() string {
+	if strings.TrimSpace(e.Scope) == "" {
+		return CLI_SCOPE
+	}
+	return e.Scope
+}
+
+// NormalizeScope turns scopes given separated by spaces or commas into the space separated form of a request,
+// without duplicates and in the order given
+func NormalizeScope(scopes ...string) string {
+	var result []string
+	seen := make(map[string]bool)
+	for _, given := range scopes {
+		for _, scope := range strings.FieldsFunc(given, func(r rune) bool { return r == ' ' || r == ',' }) {
+			if !seen[scope] {
+				seen[scope] = true
+				result = append(result, scope)
+			}
+		}
+	}
+	return strings.Join(result, " ")
 }
 
 type DeviceCode struct {
@@ -79,6 +107,7 @@ type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
 }
 
 // RFC 8628 default when the server gives no interval
@@ -124,7 +153,7 @@ func StartDeviceLogin(client *http.Client, endpoints *OAuthEndpoints) (*DeviceCo
 		oauthError
 		DeviceCode
 	}
-	form := url.Values{"client_id": {CLI_CLIENT_ID}, "scope": {CLI_SCOPE}}
+	form := url.Values{"client_id": {CLI_CLIENT_ID}, "scope": {endpoints.RequestedScope()}}
 	if endpoints.Resource != "" {
 		form.Set("resource", endpoints.Resource)
 	}
@@ -189,6 +218,25 @@ func (e *loginRejectedError) Unwrap() error {
 	return e.err
 }
 
+// MissingScope is the scope a refused request needs, from the Bearer challenge of the response (RFC 6750 section
+// 3.1: error="insufficient_scope" with the scope to ask for), or empty string when the response does not say
+func MissingScope(res *http.Response) string {
+	if res.StatusCode != http.StatusForbidden {
+		return ""
+	}
+	for _, header := range res.Header.Values("WWW-Authenticate") {
+		if params, ok := bearerChallengeParams(header); ok && params["error"] == "insufficient_scope" {
+			return NormalizeScope(params["scope"])
+		}
+	}
+	return ""
+}
+
+// loginWithScopeHint is the command that logs in again with the scopes the login has and the missing ones
+func loginWithScopeHint(held, missing string) string {
+	return fmt.Sprintf("enonic login --scope \"%s\"", NormalizeScope(held, missing))
+}
+
 // exit ends the command, swapped in tests
 var exit = os.Exit
 
@@ -219,6 +267,9 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 		// the refresh token is returned unchanged for a while after it was issued
 		refreshed.RefreshToken = token.RefreshToken
 	}
+	if refreshed.Scope == "" {
+		refreshed.Scope = token.Scope
+	}
 	return refreshed, nil
 }
 
@@ -232,6 +283,7 @@ func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken
 		AccessToken:   res.AccessToken,
 		RefreshToken:  res.RefreshToken,
 		ExpiresAt:     time.Now().Add(time.Duration(res.ExpiresIn) * time.Second).Unix(),
+		Scope:         NormalizeScope(res.Scope),
 	}, nil
 }
 
