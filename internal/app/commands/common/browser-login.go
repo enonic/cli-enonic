@@ -87,7 +87,7 @@ func StartBrowserLogin(endpoints *OAuthEndpoints) (*BrowserLogin, error) {
 	query := authorizationUrl.Query()
 	query.Set("response_type", "code")
 	query.Set("client_id", CLI_CLIENT_ID)
-	query.Set("scope", CLI_SCOPE)
+	query.Set("scope", endpoints.RequestedScope())
 	query.Set("redirect_uri", login.redirectUri)
 	query.Set("code_challenge", pkceChallenge(verifier))
 	query.Set("code_challenge_method", "S256")
@@ -207,7 +207,7 @@ func (l *BrowserLogin) Wait(client *http.Client) (*AccessToken, error) {
 	if res.Error != "" {
 		return nil, res.asError()
 	}
-	return newAccessToken(l.endpoints, &res)
+	return newLoginToken(l.endpoints, &res)
 }
 
 // Close stops listening for the browser

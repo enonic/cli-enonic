@@ -35,11 +35,18 @@ var Login = cli.Command{
 		"   Device login shows a code to confirm in a browser, which can be on another device. With --browser, " +
 		"the browser is sent back to the CLI instead (authorization code with PKCE), so there is no code to " +
 		"confirm. A browser on another device, or on a machine reached over SSH, cannot reach the CLI: paste the " +
-		"address of the page it lands on into the CLI.",
+		"address of the page it lands on into the CLI.\n\n" +
+		"   --scope limits what the login may do, e.g. 'read:full' for a login that only reads. A command the login has " +
+		"no scope for says which one it needs. Logging in again replaces the login, so name every scope it should have.",
 	Flags: []cli.Flag{
 		cli.BoolFlag{
 			Name:  "browser",
 			Usage: "Log in with the browser on this machine, which returns to the CLI, instead of device login",
+		},
+		cli.StringFlag{
+			Name: "scope, s",
+			Usage: "Scopes to ask for, separated by spaces or commas, e.g. 'read:full' or 'read:content repo'. " +
+				"Default is '" + common.CLI_SCOPE + "', which every operation accepts",
 		},
 		cli.StringFlag{
 			Name:  "auth-server",
@@ -69,6 +76,8 @@ var Login = cli.Command{
 			return cli.NewExitError(fmt.Sprintf("Could not find where to log in to %s: %v", common.TargetLabel(target), err), 1)
 		}
 
+		endpoints.Scope = common.NormalizeScope(c.String("scope"))
+
 		var token *common.AccessToken
 		if c.Bool("browser") {
 			token, err = browserLogin(client, endpoints)
@@ -84,6 +93,9 @@ var Login = cli.Command{
 		}
 		fmt.Fprintln(os.Stderr, "Done")
 		fmt.Fprintf(os.Stderr, "Logged in to %s\n", common.TargetLabel(target))
+		if token.Scope != "" && token.Scope != endpoints.RequestedScope() {
+			fmt.Fprintf(os.Stderr, "Granted scopes: %s\n", token.Scope)
+		}
 		return nil
 	},
 }
