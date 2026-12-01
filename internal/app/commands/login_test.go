@@ -2,10 +2,14 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"cli-enonic/internal/app/commands/common"
+	"cli-enonic/internal/app/commands/remote"
+	"cli-enonic/internal/app/util"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -336,4 +340,204 @@ func printedUrls(t *testing.T) <-chan string {
 		}
 	}()
 	return urls
+}
+
+// fakeXp serves OAuth discovery, device login that is approved at once, and revocation, all at one origin. Each
+// login gets the next refresh token: rt1, rt2, ...
+type fakeXp struct {
+	server           *httptest.Server
+	mu               sync.Mutex
+	logins           int
+	askedScopes      []string
+	revoked          []url.Values
+	revocationStatus int
+	noRevocation     bool
+}
+
+func newFakeXp(t *testing.T) *fakeXp {
+	xp := &fakeXp{revocationStatus: 200}
+	xp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		xp.mu.Lock()
+		defer xp.mu.Unlock()
+		base := xp.server.URL
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			json.NewEncoder(w).Encode(map[string]interface{}{"resource": base, "authorization_servers": []string{base}})
+		case "/.well-known/oauth-authorization-server":
+			metadata := map[string]interface{}{"issuer": base, "device_authorization_endpoint": base + "/device/code",
+				"token_endpoint": base + "/token"}
+			if !xp.noRevocation {
+				metadata["revocation_endpoint"] = base + "/revoke"
+			}
+			json.NewEncoder(w).Encode(metadata)
+		case "/device/code":
+			r.ParseForm()
+			xp.askedScopes = append(xp.askedScopes, r.PostForm.Get("scope"))
+			json.NewEncoder(w).Encode(map[string]interface{}{"device_code": "dc", "user_code": "BCDF-GHJK",
+				"verification_uri": base + "/device", "expires_in": 60, "interval": 1})
+		case "/token":
+			xp.logins++
+			json.NewEncoder(w).Encode(map[string]interface{}{"access_token": fmt.Sprintf("at%d", xp.logins),
+				"refresh_token": fmt.Sprintf("rt%d", xp.logins), "expires_in": 3600})
+		case "/revoke":
+			r.ParseForm()
+			if r.URL.RawQuery != "" {
+				t.Errorf("revocation with a query: %s", r.URL.RawQuery)
+			}
+			xp.revoked = append(xp.revoked, r.PostForm)
+			w.WriteHeader(xp.revocationStatus)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(xp.server.Close)
+	return xp
+}
+
+// loginApp runs the login and logout commands against the fake XP as a one-off url, with an empty enonic dir
+func loginApp(t *testing.T, xp *fakeXp) func(args ...string) error {
+	t.Setenv("ENONIC_CLI_HOME_PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(util.BETA_ENV_VAR, "true")
+	t.Setenv(remote.CLI_ENV, "")
+	t.Setenv(remote.CLI_REMOTE_URL, xp.server.URL)
+	promptSetup(t, strings.NewReader(""), false, false)
+	app := cli.NewApp()
+	app.Commands = []cli.Command{Login, Logout}
+	app.Writer = io.Discard
+	app.ErrWriter = io.Discard
+	app.ExitErrHandler = func(*cli.Context, error) {}
+	return func(args ...string) error {
+		return app.Run(append([]string{"enonic"}, args...))
+	}
+}
+
+func TestLoginAgainEndsTheLoginItReplaces(t *testing.T) {
+	xp := newFakeXp(t)
+	run := loginApp(t, xp)
+
+	if err := run("login", "--scope", "read:content"); err != nil {
+		t.Fatal(err)
+	}
+	if len(xp.revoked) != 0 {
+		t.Fatalf("a first login replaces nothing, revoked %v", xp.revoked)
+	}
+	if err := run("login", "--add-scope", "repo,read:content"); err != nil {
+		t.Fatal(err)
+	}
+	if got := xp.askedScopes; len(got) != 2 || got[0] != "read:content" || got[1] != "read:content repo" {
+		t.Fatalf("asked for scopes %q", got)
+	}
+	if len(xp.revoked) != 1 || xp.revoked[0].Get("token") != "rt1" || xp.revoked[0].Get("client_id") != common.CLI_CLIENT_ID {
+		t.Fatalf("revoked %v", xp.revoked)
+	}
+	stored := common.StoredAccessToken(remote.GetActiveRemote())
+	if stored == nil || stored.RefreshToken != "rt2" || stored.Scope != "read:content repo" {
+		t.Fatalf("stored login %+v", stored)
+	}
+
+	if err := run("logout"); err != nil {
+		t.Fatal(err)
+	}
+	if len(xp.revoked) != 2 || xp.revoked[1].Get("token") != "rt2" {
+		t.Fatalf("logout revoked %v", xp.revoked)
+	}
+	if common.StoredAccessToken(remote.GetActiveRemote()) != nil {
+		t.Fatal("the login is still stored")
+	}
+}
+
+func TestLoginAgainSucceedsWhenTheOldLoginCannotBeEnded(t *testing.T) {
+	xp := newFakeXp(t)
+	xp.revocationStatus = 503
+	run := loginApp(t, xp)
+	for i := 0; i < 2; i++ {
+		if err := run("login"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(xp.revoked) != 1 {
+		t.Fatalf("revocation requests %v", xp.revoked)
+	}
+	if stored := common.StoredAccessToken(remote.GetActiveRemote()); stored == nil || stored.RefreshToken != "rt2" {
+		t.Fatalf("stored login %+v", stored)
+	}
+
+	unadvertised := newFakeXp(t)
+	unadvertised.noRevocation = true
+	run = loginApp(t, unadvertised)
+	for i := 0; i < 2; i++ {
+		if err := run("login"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(unadvertised.revoked) != 0 {
+		t.Fatalf("revocation requests %v", unadvertised.revoked)
+	}
+	if stored := common.StoredAccessToken(remote.GetActiveRemote()); stored == nil || stored.RefreshToken != "rt2" {
+		t.Fatalf("stored login %+v", stored)
+	}
+	if err := run("logout"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAddScopeNeedsALoginAndExcludesScope(t *testing.T) {
+	xp := newFakeXp(t)
+	run := loginApp(t, xp)
+
+	err := run("login", "--scope", "read:content", "--add-scope", "repo")
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("--scope with --add-scope: %v", err)
+	}
+	err = run("login", "--add-scope", "repo")
+	if err == nil || !strings.Contains(err.Error(), "--scope") {
+		t.Fatalf("--add-scope without a login: %v", err)
+	}
+	if xp.logins != 0 || len(xp.askedScopes) != 0 {
+		t.Fatalf("a refused command reached the server: %d logins, asked %q", xp.logins, xp.askedScopes)
+	}
+}
+
+func TestEndLoginWarnsWhenTheServerDoesNotTakeIt(t *testing.T) {
+	status := http.StatusServiceUnavailable
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	login := &common.AccessToken{RefreshToken: "rt1", TokenEndpoint: server.URL + "/token", RevocationEndpoint: server.URL + "/revoke"}
+
+	var out bytes.Buffer
+	endLogin(http.DefaultClient, login, nil, &out)
+	if !strings.Contains(out.String(), "could not be ended at the server") {
+		t.Fatalf("a login the server keeps is warned about, got %q", out.String())
+	}
+
+	out.Reset()
+	endLogin(http.DefaultClient, &common.AccessToken{RefreshToken: "rt1", TokenEndpoint: server.URL + "/token"}, nil, &out)
+	if !strings.Contains(out.String(), "could not be ended at the server") {
+		t.Fatalf("a login whose server names no revocation endpoint is warned about, got %q", out.String())
+	}
+
+	out.Reset()
+	status = http.StatusOK
+	endLogin(http.DefaultClient, login, nil, &out)
+	endLogin(http.DefaultClient, &common.AccessToken{TokenEndpoint: server.URL + "/token"}, nil, &out)
+	endLogin(http.DefaultClient, nil, nil, &out)
+	if out.Len() != 0 {
+		t.Fatalf("an ended login and one with nothing to end are quiet, got %q", out.String())
+	}
+}
+
+func TestLogoutTakesTheClientCertificateLoginDoes(t *testing.T) {
+	names := map[string]bool{}
+	for _, flag := range Logout.Flags {
+		names[flag.GetName()] = true
+	}
+	for _, flag := range []cli.Flag{common.CLIENT_KEY_FLAG, common.CLIENT_CERT_FLAG} {
+		if !names[flag.GetName()] {
+			t.Errorf("logout ends the login at the server, so it takes --%s like login", flag.GetName())
+		}
+	}
 }

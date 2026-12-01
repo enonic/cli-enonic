@@ -37,7 +37,8 @@ var Login = cli.Command{
 		"confirm. A browser on another device, or on a machine reached over SSH, cannot reach the CLI: paste the " +
 		"address of the page it lands on into the CLI.\n\n" +
 		"   --scope limits what the login may do, e.g. 'read:full' for a login that only reads. A command the login has " +
-		"no scope for says which one it needs. Logging in again replaces the login, so name every scope it should have.",
+		"no scope for says which one it needs: --add-scope asks for it together with the scopes the login already has. " +
+		"Logging in again replaces the login, and the one it replaces is ended at the authorization server.",
 	Flags: []cli.Flag{
 		cli.BoolFlag{
 			Name:  "browser",
@@ -49,6 +50,11 @@ var Login = cli.Command{
 				"Default is '" + common.CLI_SCOPE + "', which every operation accepts",
 		},
 		cli.StringFlag{
+			Name: "add-scope",
+			Usage: "Scopes to add to the ones the login already has, separated by spaces or commas, e.g. 'repo'. " +
+				"Not with --scope",
+		},
+		cli.StringFlag{
 			Name:  "auth-server",
 			Usage: "Issuer url of the authorization server to log in at, instead of the one OAuth discovery finds",
 		},
@@ -57,10 +63,22 @@ var Login = cli.Command{
 		common.ENV_FLAG,
 	},
 	Action: func(c *cli.Context) error {
+		if c.IsSet("scope") && c.IsSet("add-scope") {
+			return cli.NewExitError("Give either --scope, for every scope the login should have, or --add-scope, for "+
+				"scopes to add to the ones it has, not both.", 1)
+		}
 		target, err := loginTarget(c)
 		if err != nil {
 			return err
 		}
+		scope := common.NormalizeScope(c.String("scope"))
+		if c.IsSet("add-scope") {
+			if scope, err = common.ScopeWithAdded(target, c.String("add-scope")); err != nil {
+				message := err.Error()
+				return cli.NewExitError(strings.ToUpper(message[:1])+message[1:]+".", 1)
+			}
+		}
+		replaced := common.StoredAccessToken(target)
 		mgmtUrl := target.Url.URL
 		client := common.OAuthClient(c)
 
@@ -76,7 +94,7 @@ var Login = cli.Command{
 			return cli.NewExitError(fmt.Sprintf("Could not find where to log in to %s: %v", common.TargetLabel(target), err), 1)
 		}
 
-		endpoints.Scope = common.NormalizeScope(c.String("scope"))
+		endpoints.Scope = scope
 
 		var token *common.AccessToken
 		if c.Bool("browser") {
@@ -91,6 +109,7 @@ var Login = cli.Command{
 		if err := common.SaveAccessToken(target, token); err != nil {
 			return cli.NewExitError(fmt.Sprintf("\nCould not save access token: %v", err), 1)
 		}
+		endLogin(client, replaced, endpoints, os.Stderr)
 		fmt.Fprintln(os.Stderr, "Done")
 		fmt.Fprintf(os.Stderr, "Logged in to %s\n", common.TargetLabel(target))
 		if token.Scope != "" && token.Scope != endpoints.RequestedScope() {
@@ -117,16 +136,20 @@ func loginTarget(c *cli.Context) (*remote.RemoteData, error) {
 
 var Logout = cli.Command{
 	Name:  "logout",
-	Usage: "Forget the login to the environment obtained with 'enonic login' (beta)",
+	Usage: "End and forget the login to the environment obtained with 'enonic login' (beta)",
 	Flags: []cli.Flag{
+		common.CLIENT_KEY_FLAG,
+		common.CLIENT_CERT_FLAG,
 		common.ENV_FLAG,
 	},
 	Action: func(c *cli.Context) error {
 		target := remote.GetActiveRemote()
+		login := common.StoredAccessToken(target)
 		removed, err := common.RemoveAccessToken(target)
 		if err != nil {
 			return cli.NewExitError(fmt.Sprintf("Could not remove access token: %v", err), 1)
 		}
+		endLogin(common.OAuthClient(c), login, nil, os.Stderr)
 		if removed {
 			fmt.Fprintf(os.Stderr, "Logged out from %s\n", common.TargetLabel(target))
 		} else {
@@ -134,6 +157,16 @@ var Logout = cli.Command{
 		}
 		return nil
 	},
+}
+
+// endLogin ends a login at its authorization server, and warns when the server did not take it: the CLI has
+// let go of the login, but its refresh token stays good until it expires
+func endLogin(client *http.Client, login *common.AccessToken, discovered *common.OAuthEndpoints, out io.Writer) {
+	if login == nil || login.RefreshToken == "" || common.RevokeLogin(client, login, discovered) {
+		return
+	}
+	fmt.Fprintln(out, "Warning: the previous login could not be ended at the server. "+
+		"It is forgotten here, but stays valid there until it expires.")
 }
 
 // deviceLogin shows a code to confirm in a browser, possibly on another device, and polls until it is
