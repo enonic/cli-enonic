@@ -301,7 +301,10 @@ func RevokeLogin(client *http.Client, token *AccessToken, discovered *OAuthEndpo
 	if !mayRevokeAt(endpoint, token.TokenEndpoint) {
 		return false
 	}
-	res, err := client.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {CLI_CLIENT_ID}})
+	// A redirect would replay the form, refresh token included, to a host that was never checked
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := direct.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {CLI_CLIENT_ID}})
 	if err != nil {
 		return false
 	}

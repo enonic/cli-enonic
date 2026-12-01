@@ -305,3 +305,23 @@ func TestLoginThatIsToldNoScopeHasTheScopesItAskedFor(t *testing.T) {
 		t.Errorf("the granted scope stands, got %q", token.Scope)
 	}
 }
+
+func TestRevokeLoginDoesNotFollowARedirect(t *testing.T) {
+	elsewhere := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere++
+	}))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/revoke", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+
+	token := &AccessToken{RefreshToken: "rt1", TokenEndpoint: server.URL + "/token", RevocationEndpoint: server.URL + "/revoke"}
+	if RevokeLogin(http.DefaultClient, token, nil) {
+		t.Fatal("a redirect is not a revocation")
+	}
+	if elsewhere != 0 {
+		t.Fatal("the refresh token was replayed to the redirect's target")
+	}
+}
