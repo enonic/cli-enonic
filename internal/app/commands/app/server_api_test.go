@@ -82,7 +82,7 @@ func TestInstallSendsTheChecksum(t *testing.T) {
 		if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server).Body).Decode(&params); err != nil {
 			t.Fatal(err)
 		}
-		if params["URL"] != "https://repo.example/app.jar" || params["sha512"] != strings.ToLower(sha) {
+		if params["URL"] != "https://repo.example/app.jar" || params["sha512"] != sha {
 			t.Fatalf("server=%v: unexpected params %v", server, params)
 		}
 	}
@@ -100,19 +100,13 @@ func TestInstallWithoutChecksumSendsNone(t *testing.T) {
 	}
 }
 
-func TestInstallRefusesABadChecksum(t *testing.T) {
-	cases := []struct {
-		args []string
-		want string
-	}{
-		{[]string{"--file", "app.jar", "--sha512", strings.Repeat("a", 128)}, "needs --url"},
-		{[]string{"--url", "https://repo.example/app.jar", "--sha512", strings.Repeat("a", 127)}, "128 hex"},
-		{[]string{"--url", "https://repo.example/app.jar", "--sha512", strings.Repeat("g", 128)}, "128 hex"},
+func TestInstallChecksumNeedsUrl(t *testing.T) {
+	err := validateSha512(installContext(t, "--file", "app.jar", "--sha512", "abc"))
+	if err == nil || !strings.Contains(err.Error(), "needs --url") {
+		t.Fatalf("expected --sha512 without --url to be refused, got %v", err)
 	}
-	for _, tc := range cases {
-		err := validateSha512(installContext(t, tc.args...))
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%v: expected an error with %q, got %v", tc.args, tc.want, err)
-		}
+	// the server judges the value, so one that is no SHA-512 still goes out
+	if err := validateSha512(installContext(t, "--url", "https://repo.example/app.jar", "--sha512", "abc")); err != nil {
+		t.Fatal(err)
 	}
 }

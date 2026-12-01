@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -84,25 +83,16 @@ func InstallFromUrl(c *cli.Context, url string) InstallResult {
 	return installApp(c, "", url)
 }
 
-var sha512Hex = regexp.MustCompile(`^[0-9a-f]{128}$`)
-
-// sha512Flag is the --sha512 checksum in the lower case hex XP takes, empty when not given
+// sha512Flag is the --sha512 checksum as given, empty when not given. The server judges the value
 func sha512Flag(c *cli.Context) string {
-	return strings.ToLower(strings.TrimSpace(c.String("sha512")))
+	return strings.TrimSpace(c.String("sha512"))
 }
 
-// validateSha512 refuses a checksum that is not a SHA-512 in hex, or one given without --url: the CLI uploads a
-// --file itself, so there is nothing for the server to check
+// validateSha512 refuses a checksum given without --url: the CLI uploads a --file itself, so there is nothing for
+// the server to check
 func validateSha512(c *cli.Context) error {
-	sha := sha512Flag(c)
-	if sha == "" {
-		return nil
-	}
-	if strings.TrimSpace(c.String("url")) == "" {
+	if sha512Flag(c) != "" && strings.TrimSpace(c.String("url")) == "" {
 		return errors.New("--sha512 is the checksum of the application at --url, and needs --url")
-	}
-	if !sha512Hex.MatchString(sha) {
-		return errors.New("--sha512 must be a SHA-512 checksum: 128 hex characters")
 	}
 	return nil
 }
