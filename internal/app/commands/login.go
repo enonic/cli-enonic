@@ -138,6 +138,8 @@ var Logout = cli.Command{
 	Name:  "logout",
 	Usage: "End and forget the login to the environment obtained with 'enonic login' (beta)",
 	Flags: []cli.Flag{
+		common.CLIENT_KEY_FLAG,
+		common.CLIENT_CERT_FLAG,
 		common.ENV_FLAG,
 	},
 	Action: func(c *cli.Context) error {

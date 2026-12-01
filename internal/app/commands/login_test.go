@@ -529,3 +529,15 @@ func TestEndLoginWarnsWhenTheServerDoesNotTakeIt(t *testing.T) {
 		t.Fatalf("an ended login and one with nothing to end are quiet, got %q", out.String())
 	}
 }
+
+func TestLogoutTakesTheClientCertificateLoginDoes(t *testing.T) {
+	names := map[string]bool{}
+	for _, flag := range Logout.Flags {
+		names[flag.GetName()] = true
+	}
+	for _, flag := range []cli.Flag{common.CLIENT_KEY_FLAG, common.CLIENT_CERT_FLAG} {
+		if !names[flag.GetName()] {
+			t.Errorf("logout ends the login at the server, so it takes --%s like login", flag.GetName())
+		}
+	}
+}
