@@ -342,7 +342,7 @@ func printedUrls(t *testing.T) <-chan string {
 	return urls
 }
 
-// fakeXp serves OAuth discovery, device login that is approved at once, and revocation, all at one origin. Each
+// fakeXp serves OAuth discovery from the challenge of a request without a token, device login that is approved at once, and revocation, all at one origin. Each
 // login gets the next refresh token: rt1, rt2, ...
 type fakeXp struct {
 	server           *httptest.Server
@@ -362,6 +362,10 @@ func newFakeXp(t *testing.T) *fakeXp {
 		base := xp.server.URL
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/":
+			// as XP answers a request without a token: the challenge names the protected resource metadata
+			w.Header().Add("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource"`)
+			w.WriteHeader(http.StatusUnauthorized)
 		case "/.well-known/oauth-protected-resource":
 			json.NewEncoder(w).Encode(map[string]interface{}{"resource": base, "authorization_servers": []string{base}})
 		case "/.well-known/oauth-authorization-server":
