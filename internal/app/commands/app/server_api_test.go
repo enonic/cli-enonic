@@ -72,18 +72,19 @@ func installContext(t *testing.T, args ...string) *cli.Context {
 
 func TestInstallSendsTheChecksum(t *testing.T) {
 	isolateEnonicHome(t)
-	sha := strings.Repeat("Ab", 64)
 	for _, server := range []bool{true, false} {
-		c := installContext(t, "--url", "https://repo.example/app.jar", "--sha512", " "+sha+" ")
-		if err := validateSha512(c); err != nil {
-			t.Fatal(err)
-		}
-		var params map[string]string
-		if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server).Body).Decode(&params); err != nil {
-			t.Fatal(err)
-		}
-		if params["URL"] != "https://repo.example/app.jar" || params["sha512"] != sha {
-			t.Fatalf("server=%v: unexpected params %v", server, params)
+		for _, sha := range []string{strings.Repeat("Ab", 64), " " + strings.Repeat("Ab", 64) + " ", " \t ", ""} {
+			c := installContext(t, "--url", "https://repo.example/app.jar", "--sha512", sha)
+			if err := validateSha512(c); err != nil {
+				t.Fatal(err)
+			}
+			var params map[string]string
+			if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server).Body).Decode(&params); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := params["sha512"]; params["URL"] != "https://repo.example/app.jar" || !ok || got != sha {
+				t.Fatalf("server=%v, sha512=%q: unexpected params %v", server, sha, params)
+			}
 		}
 	}
 }
@@ -101,12 +102,40 @@ func TestInstallWithoutChecksumSendsNone(t *testing.T) {
 }
 
 func TestInstallChecksumNeedsUrl(t *testing.T) {
-	err := validateSha512(installContext(t, "--file", "app.jar", "--sha512", "abc"))
-	if err == nil || !strings.Contains(err.Error(), "needs --url") {
-		t.Fatalf("expected --sha512 without --url to be refused, got %v", err)
+	for _, sha := range []string{"abc", " \t ", ""} {
+		for _, args := range [][]string{nil, {"--file", "app.jar"}, {"--url", " \t "}} {
+			err := validateSha512(installContext(t, append(args, "--sha512", sha)...))
+			if err == nil || !strings.Contains(err.Error(), "needs --url") {
+				t.Fatalf("args=%v, sha512=%q: expected --sha512 without --url to be refused, got %v", args, sha, err)
+			}
+		}
 	}
 	// the server judges the value, so one that is no SHA-512 still goes out
 	if err := validateSha512(installContext(t, "--url", "https://repo.example/app.jar", "--sha512", "abc")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallChecksumRejectsFileWithUrl(t *testing.T) {
+	for _, sha := range []string{"abc", " \t ", ""} {
+		c := installContext(t, "--file", " app.jar ", "--url", "https://repo.example/app.jar", "--sha512", sha)
+		err := Install.Action.(func(*cli.Context) error)(c)
+		if err == nil || !strings.Contains(err.Error(), "cannot be used with --file") {
+			t.Fatalf("sha512=%q: expected --sha512 with --file to be refused, got %v", sha, err)
+		}
+	}
+}
+
+func TestInstallWithoutChecksumPreservesFilePrecedence(t *testing.T) {
+	jar := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(jar, []byte("jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := installContext(t, "--file", jar, "--url", "https://repo.example/app.jar")
+	if err := validateSha512(c); err != nil {
+		t.Fatal(err)
+	}
+	if file, url := ensureURLOrFileFlag(c); file != jar || url != "" {
+		t.Fatalf("expected file precedence, got file=%q, url=%q", file, url)
 	}
 }
