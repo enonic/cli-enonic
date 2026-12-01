@@ -36,7 +36,7 @@ var Login = cli.Command{
 		"the browser is sent back to the CLI instead (authorization code with PKCE), so there is no code to " +
 		"confirm. A browser on another device, or on a machine reached over SSH, cannot reach the CLI: paste the " +
 		"address of the page it lands on into the CLI.\n\n" +
-		"   --scope limits what the login may do, e.g. 'read' for a login that only reads. A command the login has " +
+		"   --scope limits what the login may do, e.g. 'read:admin' for a login that only reads. A command the login has " +
 		"no scope for says which one it needs. Logging in again replaces the login, so name every scope it should have.",
 	Flags: []cli.Flag{
 		cli.BoolFlag{
@@ -45,7 +45,7 @@ var Login = cli.Command{
 		},
 		cli.StringFlag{
 			Name: "scope, s",
-			Usage: "Scopes to ask for, separated by spaces or commas, e.g. 'read' or 'read:content repo'. " +
+			Usage: "Scopes to ask for, separated by spaces or commas, e.g. 'read:admin' or 'read:content repo'. " +
 				"Default is '" + common.CLI_SCOPE + "', which every operation accepts",
 		},
 		cli.StringFlag{

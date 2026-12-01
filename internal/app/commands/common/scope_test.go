@@ -9,7 +9,7 @@ import (
 func TestNormalizeScope(t *testing.T) {
 	for given, want := range map[string]string{
 		"":                           "",
-		"read":                       "read",
+		"read:admin":                 "read:admin",
 		"read:content repo":          "read:content repo",
 		"read:content,repo":          "read:content repo",
 		" read:content , repo  repo": "read:content repo",
@@ -27,7 +27,7 @@ func TestRequestedScopeDefaultsToEverything(t *testing.T) {
 	if got := (&OAuthEndpoints{}).RequestedScope(); got != CLI_SCOPE {
 		t.Errorf("unexpected default scope %q", got)
 	}
-	if got := (&OAuthEndpoints{Scope: "read"}).RequestedScope(); got != "read" {
+	if got := (&OAuthEndpoints{Scope: "read:admin"}).RequestedScope(); got != "read:admin" {
 		t.Errorf("unexpected scope %q", got)
 	}
 }
@@ -111,7 +111,7 @@ func TestLoginWithScopeHintKeepsTheScopesTheLoginHas(t *testing.T) {
 	if got := loginWithScopeHint("", "repo"); got != `enonic login --scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
-	if got := loginWithScopeHint("read repo", "repo"); got != `enonic login --scope "read repo"` {
+	if got := loginWithScopeHint("read:admin repo", "repo"); got != `enonic login --scope "read:admin repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 }
