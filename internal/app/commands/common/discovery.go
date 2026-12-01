@@ -24,19 +24,21 @@ type authorizationServerMetadata struct {
 	AuthorizationEndpoint       string `json:"authorization_endpoint"`
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
 	TokenEndpoint               string `json:"token_endpoint"`
+	RevocationEndpoint          string `json:"revocation_endpoint"`
 }
 
-// DiscoverEndpoints finds where to log in for the management endpoint the way an MCP client does: its
-// protected resource metadata (RFC 9728), from the challenge of an unauthenticated request or else the
-// well-known location, names the authorization server, whose metadata (RFC 8414 or OpenID Connect
-// Discovery) gives the device authorization and token endpoints. The token is asked for the management
-// endpoint itself (RFC 8707)
+// DiscoverEndpoints finds where to log in for the management endpoint: the Bearer challenge of an
+// unauthenticated request names its protected resource metadata (RFC 9728 section 5.1), which names the
+// authorization server, whose metadata (RFC 8414 or OpenID Connect Discovery) gives the device
+// authorization and token endpoints. The token is asked for the management endpoint itself (RFC 8707).
+// The well-known location is not tried: XP always answers with the challenge, so an endpoint that does
+// not is the problem to report
 func DiscoverEndpoints(client *http.Client, mgmtUrl *url.URL) (*OAuthEndpoints, error) {
 	resource := mgmtKey(mgmtUrl)
 
-	metadataUrl := resourceMetadataFromChallenge(client, resource)
-	if metadataUrl == "" {
-		metadataUrl = wellKnownUrl(mgmtUrl, "oauth-protected-resource")
+	metadataUrl, err := resourceMetadataFromChallenge(client, resource)
+	if err != nil {
+		return nil, err
 	}
 	var prm protectedResourceMetadata
 	found, err := getJson(client, metadataUrl, &prm)
@@ -44,13 +46,13 @@ func DiscoverEndpoints(client *http.Client, mgmtUrl *url.URL) (*OAuthEndpoints, 
 		return nil, err
 	}
 	if !found {
-		return nil, ErrNoDiscovery
+		return nil, fmt.Errorf("protected resource metadata %s, named by the challenge, is not served", metadataUrl)
 	}
 	if prm.Resource != resource {
 		return nil, fmt.Errorf("protected resource metadata is for %q, not %q", prm.Resource, resource)
 	}
 	if len(prm.AuthorizationServers) == 0 {
-		return nil, ErrNoDiscovery
+		return nil, fmt.Errorf("protected resource metadata %s names no authorization server", metadataUrl)
 	}
 
 	return DiscoverIssuerEndpoints(client, prm.AuthorizationServers[0], mgmtUrl)
@@ -73,13 +75,28 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 	if (asm.DeviceAuthorizationEndpoint == "" && asm.AuthorizationEndpoint == "") || asm.TokenEndpoint == "" {
 		return nil, fmt.Errorf("authorization server %s does not offer device or browser login", issuer)
 	}
+	revocation := asm.RevocationEndpoint
+	if revocation == "" {
+		revocation = xpRevocationEndpoint(issuer, asm.TokenEndpoint)
+	}
 	return &OAuthEndpoints{
 		Authorization:       asm.AuthorizationEndpoint,
 		DeviceAuthorization: asm.DeviceAuthorizationEndpoint,
 		Token:               asm.TokenEndpoint,
-		ClientId:            cliClientId(),
+		Revocation:          revocation,
 		Resource:            mgmtKey(mgmtUrl),
+		ClientId:            cliClientId(),
 	}, nil
+}
+
+// xpRevocationEndpoint is XP's revocation endpoint for an XP id provider whose metadata names none: XP serves
+// it beside the token endpoint and leaves it out of metadata read over plain http (RFC 7009). Empty for any
+// other authorization server
+func xpRevocationEndpoint(issuer, tokenEndpoint string) string {
+	if !strings.Contains(issuer, "/_/idprovider/") || tokenEndpoint != issuer+"/token" {
+		return ""
+	}
+	return issuer + "/revoke"
 }
 
 // authorizationServerMetadataOf tries the locations MCP clients try, in their order: OAuth metadata, then
@@ -103,8 +120,8 @@ func authorizationServerMetadataOf(client *http.Client, issuer *url.URL) (*autho
 }
 
 // resourceMetadataFromChallenge is the protected resource metadata URL in the Bearer challenge of an
-// unauthenticated request to the resource (RFC 9728 section 5.1), or empty string if there is none
-func resourceMetadataFromChallenge(client *http.Client, resource string) string {
+// unauthenticated request to the resource (RFC 9728 section 5.1). Without one, the error says what came back
+func resourceMetadataFromChallenge(client *http.Client, resource string) (string, error) {
 	// XP names the resource after the path requested, so request the resource itself; the root as "/"
 	probe := resource
 	if u, err := url.Parse(resource); err == nil && u.Path == "" {
@@ -112,18 +129,23 @@ func resourceMetadataFromChallenge(client *http.Client, resource string) string 
 	}
 	res, err := client.Get(probe)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("cannot reach %s: %w", probe, err)
 	}
 	res.Body.Close()
 	if res.StatusCode != http.StatusUnauthorized {
-		return ""
+		return "", fmt.Errorf("%w: %s answered %s to a request without a token, not 401", ErrNoDiscovery, probe, res.Status)
 	}
-	for _, header := range res.Header.Values("WWW-Authenticate") {
-		if params, ok := bearerChallengeParams(header); ok {
-			return params["resource_metadata"]
+	challenges := res.Header.Values("WWW-Authenticate")
+	for _, header := range challenges {
+		if params, ok := bearerChallengeParams(header); ok && params["resource_metadata"] != "" {
+			return params["resource_metadata"], nil
 		}
 	}
-	return ""
+	if len(challenges) == 0 {
+		return "", fmt.Errorf("%w: %s answered 401 without a WWW-Authenticate challenge", ErrNoDiscovery, probe)
+	}
+	return "", fmt.Errorf("%w: %s answered 401 without a Bearer resource_metadata, challenges: %s", ErrNoDiscovery, probe,
+		strings.Join(challenges, "; "))
 }
 
 // bearerChallengeParams reads the auth-params of the Bearer challenge in a WWW-Authenticate header value,

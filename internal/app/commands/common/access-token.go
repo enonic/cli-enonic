@@ -32,9 +32,9 @@ func cliClientId() string {
 	return CLI_CLIENT_ID
 }
 
-// CLI_SCOPE is the scope the CLI asks for when it logs in: XP's scope for everything, which its management APIs accept
-// for every operation. A token without a scope is refused there.
-const CLI_SCOPE = "admin"
+// CLI_SCOPE is the scope the CLI asks for when 'enonic login' names none: XP's scope for everything, which its
+// management APIs accept for every operation
+const CLI_SCOPE = "full"
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
 // OAuthEndpoints are where device login runs and where its token is refreshed
@@ -46,14 +46,18 @@ type OAuthEndpoints struct {
 	// offer it
 	DeviceAuthorization string
 	Token               string
-	// ClientId is the client id the CLI logs in with
-	ClientId string
+	// Revocation is the revocation endpoint (RFC 7009), where a login that is replaced or logged out is ended,
+	// empty if the server does not name one
+	Revocation string
 	// Resource is the management endpoint the token is asked for (RFC 8707), empty for the ID provider's
 	// default audience
 	Resource string
+	// Scope is the space separated scopes to ask for, CLI_SCOPE when empty
+	Scope string
+	// ClientId is the client id to log in with, CLI_CLIENT_ID when empty
+	ClientId string
 }
 
-// clientId is the client id to log in with: the one discovery chose, or XP's
 func (e *OAuthEndpoints) clientId() string {
 	if e.ClientId != "" {
 		return e.ClientId
@@ -64,16 +68,52 @@ func (e *OAuthEndpoints) clientId() string {
 // Access token obtained through device login, kept per management endpoint
 type AccessToken struct {
 	TokenEndpoint string `json:"tokenEndpoint"`
-	// ClientId is the client id the token was issued to, empty for one saved before it was kept
-	ClientId     string `json:"clientId,omitempty"`
-	Resource     string `json:"resource,omitempty"`
-	AccessToken  string `json:"accessToken"`
-	RefreshToken string `json:"refreshToken,omitempty"`
-	ExpiresAt    int64  `json:"expiresAt"`
+	Resource      string `json:"resource,omitempty"`
+	AccessToken   string `json:"accessToken"`
+	RefreshToken  string `json:"refreshToken,omitempty"`
+	ExpiresAt     int64  `json:"expiresAt"`
+	// Scope is the space separated scopes the login was granted, empty when the server did not say
+	Scope string `json:"scope,omitempty"`
+	// RevocationEndpoint is where the login is ended, empty when the server named none at login
+	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
+	// ClientId is the client id the login was issued to, empty for one saved before it was kept
+	ClientId string `json:"clientId,omitempty"`
+}
+
+// clientId is the client id the login is refreshed and ended with: the one it was issued to
+func (t *AccessToken) clientId() string {
+	if t.ClientId != "" {
+		return t.ClientId
+	}
+	return CLI_CLIENT_ID
 }
 
 func (t *AccessToken) isExpired() bool {
 	return time.Now().Add(time.Minute).Unix() > t.ExpiresAt
+}
+
+// RequestedScope is the space separated scopes a login asks for
+func (e *OAuthEndpoints) RequestedScope() string {
+	if strings.TrimSpace(e.Scope) == "" {
+		return CLI_SCOPE
+	}
+	return e.Scope
+}
+
+// NormalizeScope turns scopes given separated by spaces or commas into the space separated form of a request,
+// without duplicates and in the order given
+func NormalizeScope(scopes ...string) string {
+	var result []string
+	seen := make(map[string]bool)
+	for _, given := range scopes {
+		for _, scope := range strings.FieldsFunc(given, func(r rune) bool { return r == ' ' || r == ',' }) {
+			if !seen[scope] {
+				seen[scope] = true
+				result = append(result, scope)
+			}
+		}
+	}
+	return strings.Join(result, " ")
 }
 
 type DeviceCode struct {
@@ -102,6 +142,7 @@ type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
 }
 
 // RFC 8628 default when the server gives no interval
@@ -147,7 +188,7 @@ func StartDeviceLogin(client *http.Client, endpoints *OAuthEndpoints) (*DeviceCo
 		oauthError
 		DeviceCode
 	}
-	form := url.Values{"client_id": {endpoints.clientId()}, "scope": {CLI_SCOPE}}
+	form := url.Values{"client_id": {endpoints.clientId()}, "scope": {endpoints.RequestedScope()}}
 	if endpoints.Resource != "" {
 		form.Set("resource", endpoints.Resource)
 	}
@@ -187,7 +228,7 @@ func PollDeviceLogin(client *http.Client, endpoints *OAuthEndpoints, code *Devic
 		}
 		switch res.Error {
 		case "":
-			return newAccessToken(endpoints, &res)
+			return newLoginToken(endpoints, &res)
 		case "authorization_pending":
 		case "slow_down":
 			interval += defaultPollInterval
@@ -212,6 +253,116 @@ func (e *loginRejectedError) Unwrap() error {
 	return e.err
 }
 
+// MissingScope is the scope a refused request needs, from the Bearer challenge of the response (RFC 6750 section
+// 3.1: error="insufficient_scope" with the scope to ask for), or empty string when the response does not say
+func MissingScope(res *http.Response) string {
+	if res.StatusCode != http.StatusForbidden {
+		return ""
+	}
+	for _, header := range res.Header.Values("WWW-Authenticate") {
+		if params, ok := bearerChallengeParams(header); ok && params["error"] == "insufficient_scope" {
+			return plainScopes(params["scope"])
+		}
+	}
+	return ""
+}
+
+// plainScopePattern matches scopes of letters, digits and . _ : / - only. The server names the scopes, and RFC 6749
+// lets a scope hold characters a shell acts on, like $ and `, so no other scope is shown or put in a command
+var plainScopePattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+
+// plainScopes is the normalized scopes without those that hold anything but letters, digits and . _ : / -
+func plainScopes(scopes ...string) string {
+	var plain []string
+	for _, scope := range strings.Fields(NormalizeScope(scopes...)) {
+		if plainScopePattern.MatchString(scope) {
+			plain = append(plain, scope)
+		}
+	}
+	return strings.Join(plain, " ")
+}
+
+// loginWithScopeHint is the command that adds the missing scopes to the target's login. A login whose scopes are
+// not known cannot be added to, so the command then names the missing scopes as all it asks for. It names the
+// environment chosen with --env, which the next command would not know of
+func loginWithScopeHint(target *remote.RemoteData, held, missing string) string {
+	env := ""
+	if target != nil && target.Source == remote.SOURCE_FLAG && remote.ValidEnvName(target.Name) {
+		env = " --env " + target.Name
+	}
+	option := "--add-scope"
+	if strings.TrimSpace(held) == "" {
+		option = "--scope"
+	}
+	return fmt.Sprintf("enonic login%s %s \"%s\"", env, option, plainScopes(missing))
+}
+
+// ScopeWithAdded is the scopes the target's login holds followed by the added ones, for a login that widens it
+func ScopeWithAdded(target *remote.RemoteData, added string) (string, error) {
+	_, token := storedToken(target)
+	if token == nil {
+		return "", fmt.Errorf("not logged in to %s, so there is no login to add a scope to. Use --scope", TargetLabel(target))
+	}
+	if token.Scope == "" {
+		return "", fmt.Errorf("the scopes of the login to %s are not known. Name every scope it should have with --scope",
+			TargetLabel(target))
+	}
+	return NormalizeScope(token.Scope, added), nil
+}
+
+// StoredAccessToken is the login stored for the target and its current url, or nil if there is none
+func StoredAccessToken(target *remote.RemoteData) *AccessToken {
+	_, token := storedToken(target)
+	return token
+}
+
+// RevokeLogin ends the login at its authorization server (RFC 7009), so its refresh token is of no use once the
+// CLI lets go of it. It reports whether the server took the request. The endpoint is the one the login was made
+// with, or else the discovered one of the same token endpoint. A login without a refresh token or without an
+// endpoint is left to expire
+func RevokeLogin(client *http.Client, token *AccessToken, discovered *OAuthEndpoints) bool {
+	if token == nil || token.RefreshToken == "" {
+		return false
+	}
+	endpoint := token.RevocationEndpoint
+	if endpoint == "" && discovered != nil && discovered.Token == token.TokenEndpoint {
+		endpoint = discovered.Revocation
+	}
+	if !mayRevokeAt(endpoint, token.TokenEndpoint) {
+		return false
+	}
+	// A redirect would replay the form, refresh token included, to a host that was never checked
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := direct.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {token.clientId()}})
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusOK
+}
+
+// mayRevokeAt tells whether the refresh token may be posted to the revocation endpoint: over https, to this
+// machine, or to the host the token endpoint is on, which gets the refresh token anyway
+func mayRevokeAt(endpoint, tokenEndpoint string) bool {
+	revocation, err := url.Parse(endpoint)
+	if err != nil || revocation.Host == "" || revocation.RawQuery != "" {
+		return false
+	}
+	switch revocation.Scheme {
+	case "https":
+		return true
+	case "http":
+		switch strings.ToLower(revocation.Hostname()) {
+		case "localhost", "127.0.0.1", "::1":
+			return true
+		}
+		issuing, err := url.Parse(tokenEndpoint)
+		return err == nil && issuing.Scheme == "http" && strings.EqualFold(issuing.Host, revocation.Host)
+	}
+	return false
+}
+
 // exit ends the command, swapped in tests
 var exit = os.Exit
 
@@ -219,11 +370,10 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if token.RefreshToken == "" {
 		return nil, &loginRejectedError{errors.New("access token expired")}
 	}
-	endpoints := &OAuthEndpoints{Token: token.TokenEndpoint, ClientId: token.ClientId, Resource: token.Resource}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {token.RefreshToken},
-		"client_id":     {endpoints.clientId()},
+		"client_id":     {token.clientId()},
 	}
 	if token.Resource != "" {
 		form.Set("resource", token.Resource)
@@ -235,7 +385,8 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if res.Error != "" {
 		return nil, &loginRejectedError{res.asError()}
 	}
-	refreshed, err := newAccessToken(endpoints, &res)
+	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource,
+		Revocation: token.RevocationEndpoint, ClientId: token.clientId()}, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +394,20 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 		// the refresh token is returned unchanged for a while after it was issued
 		refreshed.RefreshToken = token.RefreshToken
 	}
+	if refreshed.Scope == "" {
+		refreshed.Scope = token.Scope
+	}
 	return refreshed, nil
+}
+
+// newLoginToken is the token of a new login. A response that names no scope granted the scopes asked for (RFC 6749
+// section 5.1)
+func newLoginToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
+	token, err := newAccessToken(endpoints, res)
+	if err == nil && token.Scope == "" {
+		token.Scope = NormalizeScope(endpoints.RequestedScope())
+	}
+	return token, err
 }
 
 func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
@@ -252,11 +416,14 @@ func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken
 	}
 	return &AccessToken{
 		TokenEndpoint: endpoints.Token,
-		ClientId:      endpoints.clientId(),
 		Resource:      endpoints.Resource,
 		AccessToken:   res.AccessToken,
 		RefreshToken:  res.RefreshToken,
 		ExpiresAt:     time.Now().Add(time.Duration(res.ExpiresIn) * time.Second).Unix(),
+		Scope:         NormalizeScope(res.Scope),
+
+		RevocationEndpoint: endpoints.Revocation,
+		ClientId:           endpoints.clientId(),
 	}, nil
 }
 

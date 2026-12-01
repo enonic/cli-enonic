@@ -376,7 +376,6 @@ func TestRetryWithRefreshedTokenKeepsHeaders(t *testing.T) {
 		t.Fatalf("requests:\n%s", strings.Join(seen, "\n"))
 	}
 }
-
 func TestClientIdFromEnvironment(t *testing.T) {
 	server := discoveryServer(t, discoveryOptions{})
 	mgmtUrl, _ := url.Parse(server.URL)
