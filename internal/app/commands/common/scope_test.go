@@ -1,6 +1,7 @@
 package common
 
 import (
+	"cli-enonic/internal/app/commands/remote"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -105,13 +106,59 @@ func TestMissingScope(t *testing.T) {
 }
 
 func TestLoginWithScopeHintKeepsTheScopesTheLoginHas(t *testing.T) {
-	if got := loginWithScopeHint("read:content", "repo"); got != `enonic login --scope "read:content repo"` {
+	if got := loginWithScopeHint(nil, "read:content", "repo"); got != `enonic login --scope "read:content repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
-	if got := loginWithScopeHint("", "repo"); got != `enonic login --scope "repo"` {
+	if got := loginWithScopeHint(nil, "", "repo"); got != `enonic login --scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
-	if got := loginWithScopeHint("read:admin repo", "repo"); got != `enonic login --scope "read:admin repo"` {
+	if got := loginWithScopeHint(nil, "read:admin repo", "repo"); got != `enonic login --scope "read:admin repo"` {
 		t.Errorf("unexpected hint %q", got)
+	}
+}
+
+func TestLoginWithScopeHintNamesTheEnvironmentChosenWithTheFlag(t *testing.T) {
+	flagged := &remote.RemoteData{Name: "prod", Source: remote.SOURCE_FLAG}
+	if got := loginWithScopeHint(flagged, "read:content", "repo"); got != `enonic login --env prod --scope "read:content repo"` {
+		t.Errorf("unexpected hint %q", got)
+	}
+	active := &remote.RemoteData{Name: "stage", Source: "enonic env use"}
+	if got := loginWithScopeHint(active, "", "repo"); got != `enonic login --scope "repo"` {
+		t.Errorf("the active environment needs no flag, got %q", got)
+	}
+}
+
+func TestScopesAShellWouldActOnAreLeftOut(t *testing.T) {
+	injected := "$(printf${IFS}INJECTED)"
+	res := &http.Response{StatusCode: 403, Header: http.Header{
+		"Www-Authenticate": {`Bearer error="insufficient_scope", scope="` + injected + ` repo"`}}}
+	if got := MissingScope(res); got != "repo" {
+		t.Errorf("MissingScope = %q", got)
+	}
+	res.Header.Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+injected+`"`)
+	if got := MissingScope(res); got != "" {
+		t.Errorf("MissingScope = %q", got)
+	}
+	if got := loginWithScopeHint(nil, "read:content `id` a;b a\"b", "repo"); got != `enonic login --scope "read:content repo"` {
+		t.Errorf("unexpected hint %q", got)
+	}
+}
+
+func TestLoginThatIsToldNoScopeHasTheScopesItAskedFor(t *testing.T) {
+	endpoints := &OAuthEndpoints{Token: "https://xp/token", Scope: "read:content"}
+	token, err := newLoginToken(endpoints, &tokenResponse{AccessToken: "at"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.Scope != "read:content" {
+		t.Errorf("unexpected scope %q", token.Scope)
+	}
+	token, _ = newLoginToken(&OAuthEndpoints{Token: "https://xp/token"}, &tokenResponse{AccessToken: "at"})
+	if token.Scope != CLI_SCOPE {
+		t.Errorf("unexpected default scope %q", token.Scope)
+	}
+	token, _ = newLoginToken(endpoints, &tokenResponse{AccessToken: "at", Scope: "repo"})
+	if token.Scope != "repo" {
+		t.Errorf("the granted scope stands, got %q", token.Scope)
 	}
 }

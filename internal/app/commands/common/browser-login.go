@@ -207,7 +207,7 @@ func (l *BrowserLogin) Wait(client *http.Client) (*AccessToken, error) {
 	if res.Error != "" {
 		return nil, res.asError()
 	}
-	return newAccessToken(l.endpoints, &res)
+	return newLoginToken(l.endpoints, &res)
 }
 
 // Close stops listening for the browser

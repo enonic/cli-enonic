@@ -622,12 +622,13 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 			} else if res.StatusCode == http.StatusUnauthorized {
 				fmt.Fprintln(os.Stderr, "Access token was not accepted. Run 'enonic login' to log in again, or 'enonic logout' to use password authentication.")
 			} else if missing := MissingScope(res); missing != "" {
+				target := remote.GetActiveRemote()
 				held := ""
-				if _, token := storedToken(remote.GetActiveRemote()); token != nil {
+				if _, token := storedToken(target); token != nil {
 					held = token.Scope
 				}
 				fmt.Fprintf(os.Stderr, "Your login lacks the scope this operation needs: %s\nTo get it, run: %s\n", missing,
-					loginWithScopeHint(held, missing))
+					loginWithScopeHint(target, held, missing))
 			} else {
 				fmt.Fprintln(os.Stderr, "Logged in user has no access. Run 'enonic logout' to use password authentication.")
 			}

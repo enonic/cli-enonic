@@ -193,7 +193,7 @@ func PollDeviceLogin(client *http.Client, endpoints *OAuthEndpoints, code *Devic
 		}
 		switch res.Error {
 		case "":
-			return newAccessToken(endpoints, &res)
+			return newLoginToken(endpoints, &res)
 		case "authorization_pending":
 		case "slow_down":
 			interval += defaultPollInterval
@@ -226,15 +226,35 @@ func MissingScope(res *http.Response) string {
 	}
 	for _, header := range res.Header.Values("WWW-Authenticate") {
 		if params, ok := bearerChallengeParams(header); ok && params["error"] == "insufficient_scope" {
-			return NormalizeScope(params["scope"])
+			return plainScopes(params["scope"])
 		}
 	}
 	return ""
 }
 
-// loginWithScopeHint is the command that logs in again with the scopes the login has and the missing ones
-func loginWithScopeHint(held, missing string) string {
-	return fmt.Sprintf("enonic login --scope \"%s\"", NormalizeScope(held, missing))
+// plainScopePattern matches scopes of letters, digits and . _ : / - only. The server names the scopes, and RFC 6749
+// lets a scope hold characters a shell acts on, like $ and `, so no other scope is shown or put in a command
+var plainScopePattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+
+// plainScopes is the normalized scopes without those that hold anything but letters, digits and . _ : / -
+func plainScopes(scopes ...string) string {
+	var plain []string
+	for _, scope := range strings.Fields(NormalizeScope(scopes...)) {
+		if plainScopePattern.MatchString(scope) {
+			plain = append(plain, scope)
+		}
+	}
+	return strings.Join(plain, " ")
+}
+
+// loginWithScopeHint is the command that logs in again to the target with the scopes its login has and the missing
+// ones. It names the environment chosen with --env, which the next command would not know of
+func loginWithScopeHint(target *remote.RemoteData, held, missing string) string {
+	env := ""
+	if target != nil && target.Source == remote.SOURCE_FLAG && remote.ValidEnvName(target.Name) {
+		env = " --env " + target.Name
+	}
+	return fmt.Sprintf("enonic login%s --scope \"%s\"", env, plainScopes(held, missing))
 }
 
 // exit ends the command, swapped in tests
@@ -271,6 +291,16 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 		refreshed.Scope = token.Scope
 	}
 	return refreshed, nil
+}
+
+// newLoginToken is the token of a new login. A response that names no scope granted the scopes asked for (RFC 6749
+// section 5.1)
+func newLoginToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
+	token, err := newAccessToken(endpoints, res)
+	if err == nil && token.Scope == "" {
+		token.Scope = NormalizeScope(endpoints.RequestedScope())
+	}
+	return token, err
 }
 
 func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
