@@ -296,3 +296,45 @@ func TestMgmtKey(t *testing.T) {
 		}
 	}
 }
+
+func TestXpRevocationEndpoint(t *testing.T) {
+	for _, test := range []struct{ issuer, token, want string }{
+		{"http://localhost:8080/_/idprovider/system", "http://localhost:8080/_/idprovider/system/token",
+			"http://localhost:8080/_/idprovider/system/revoke"},
+		{"http://xp.example.com/admin/_/idprovider/myidp", "http://xp.example.com/admin/_/idprovider/myidp/token",
+			"http://xp.example.com/admin/_/idprovider/myidp/revoke"},
+		{"https://tenant.auth0.com/", "https://tenant.auth0.com/oauth/token", ""},
+		{"http://localhost:8080/_/idprovider/system", "http://elsewhere/_/idprovider/system/token", ""},
+		{"http://localhost:8080", "http://localhost:8080/token", ""},
+	} {
+		if got := xpRevocationEndpoint(test.issuer, test.token); got != test.want {
+			t.Errorf("xpRevocationEndpoint(%q, %q) = %q, want %q", test.issuer, test.token, got, test.want)
+		}
+	}
+}
+
+func TestDiscoverIssuerEndpointsFallsBackToXpRevocation(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issuer := server.URL + "/_/idprovider/system"
+		if r.URL.Path != "/.well-known/oauth-authorization-server/_/idprovider/system" {
+			w.WriteHeader(404)
+			return
+		}
+		jsonResponse(w, 200, map[string]interface{}{"issuer": issuer, "device_authorization_endpoint": issuer + "/device/code",
+			"token_endpoint": issuer + "/token"})
+	}))
+	defer server.Close()
+	mgmt, _ := url.Parse(server.URL)
+
+	endpoints, err := DiscoverIssuerEndpoints(http.DefaultClient, server.URL+"/_/idprovider/system", mgmt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoints.Revocation != server.URL+"/_/idprovider/system/revoke" {
+		t.Fatalf("unexpected revocation endpoint %q", endpoints.Revocation)
+	}
+	if !mayRevokeAt(endpoints.Revocation, endpoints.Token) {
+		t.Fatal("the fallback is beside the token endpoint, so the old login may be ended there")
+	}
+}

@@ -74,13 +74,27 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 	if (asm.DeviceAuthorizationEndpoint == "" && asm.AuthorizationEndpoint == "") || asm.TokenEndpoint == "" {
 		return nil, fmt.Errorf("authorization server %s does not offer device or browser login", issuer)
 	}
+	revocation := asm.RevocationEndpoint
+	if revocation == "" {
+		revocation = xpRevocationEndpoint(issuer, asm.TokenEndpoint)
+	}
 	return &OAuthEndpoints{
 		Authorization:       asm.AuthorizationEndpoint,
 		DeviceAuthorization: asm.DeviceAuthorizationEndpoint,
 		Token:               asm.TokenEndpoint,
-		Revocation:          asm.RevocationEndpoint,
+		Revocation:          revocation,
 		Resource:            mgmtKey(mgmtUrl),
 	}, nil
+}
+
+// xpRevocationEndpoint is XP's revocation endpoint for an XP id provider whose metadata names none: XP serves
+// it beside the token endpoint and leaves it out of metadata read over plain http (RFC 7009). Empty for any
+// other authorization server
+func xpRevocationEndpoint(issuer, tokenEndpoint string) string {
+	if !strings.Contains(issuer, "/_/idprovider/") || tokenEndpoint != issuer+"/token" {
+		return ""
+	}
+	return issuer + "/revoke"
 }
 
 // authorizationServerMetadataOf tries the locations MCP clients try, in their order: OAuth metadata, then
