@@ -109,7 +109,7 @@ var Login = cli.Command{
 		if err := common.SaveAccessToken(target, token); err != nil {
 			return cli.NewExitError(fmt.Sprintf("\nCould not save access token: %v", err), 1)
 		}
-		common.RevokeLogin(client, replaced, endpoints)
+		endLogin(client, replaced, endpoints, os.Stderr)
 		fmt.Fprintln(os.Stderr, "Done")
 		fmt.Fprintf(os.Stderr, "Logged in to %s\n", common.TargetLabel(target))
 		if token.Scope != "" && token.Scope != endpoints.RequestedScope() {
@@ -147,7 +147,7 @@ var Logout = cli.Command{
 		if err != nil {
 			return cli.NewExitError(fmt.Sprintf("Could not remove access token: %v", err), 1)
 		}
-		common.RevokeLogin(common.OAuthClient(c), login, nil)
+		endLogin(common.OAuthClient(c), login, nil, os.Stderr)
 		if removed {
 			fmt.Fprintf(os.Stderr, "Logged out from %s\n", common.TargetLabel(target))
 		} else {
@@ -155,6 +155,16 @@ var Logout = cli.Command{
 		}
 		return nil
 	},
+}
+
+// endLogin ends a login at its authorization server, and warns when the server did not take it: the CLI has
+// let go of the login, but its refresh token stays good until it expires
+func endLogin(client *http.Client, login *common.AccessToken, discovered *common.OAuthEndpoints, out io.Writer) {
+	if login == nil || login.RefreshToken == "" || common.RevokeLogin(client, login, discovered) {
+		return
+	}
+	fmt.Fprintln(out, "Warning: the previous login could not be ended at the server. "+
+		"It is forgotten here, but stays valid there until it expires.")
 }
 
 // deviceLogin shows a code to confirm in a browser, possibly on another device, and polls until it is

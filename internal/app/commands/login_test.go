@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"cli-enonic/internal/app/commands/common"
 	"cli-enonic/internal/app/commands/remote"
 	"cli-enonic/internal/app/util"
@@ -496,5 +497,35 @@ func TestAddScopeNeedsALoginAndExcludesScope(t *testing.T) {
 	}
 	if xp.logins != 0 || len(xp.askedScopes) != 0 {
 		t.Fatalf("a refused command reached the server: %d logins, asked %q", xp.logins, xp.askedScopes)
+	}
+}
+
+func TestEndLoginWarnsWhenTheServerDoesNotTakeIt(t *testing.T) {
+	status := http.StatusServiceUnavailable
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	login := &common.AccessToken{RefreshToken: "rt1", TokenEndpoint: server.URL + "/token", RevocationEndpoint: server.URL + "/revoke"}
+
+	var out bytes.Buffer
+	endLogin(http.DefaultClient, login, nil, &out)
+	if !strings.Contains(out.String(), "could not be ended at the server") {
+		t.Fatalf("a login the server keeps is warned about, got %q", out.String())
+	}
+
+	out.Reset()
+	endLogin(http.DefaultClient, &common.AccessToken{RefreshToken: "rt1", TokenEndpoint: server.URL + "/token"}, nil, &out)
+	if !strings.Contains(out.String(), "could not be ended at the server") {
+		t.Fatalf("a login whose server names no revocation endpoint is warned about, got %q", out.String())
+	}
+
+	out.Reset()
+	status = http.StatusOK
+	endLogin(http.DefaultClient, login, nil, &out)
+	endLogin(http.DefaultClient, &common.AccessToken{TokenEndpoint: server.URL + "/token"}, nil, &out)
+	endLogin(http.DefaultClient, nil, nil, &out)
+	if out.Len() != 0 {
+		t.Fatalf("an ended login and one with nothing to end are quiet, got %q", out.String())
 	}
 }
