@@ -24,6 +24,7 @@ type authorizationServerMetadata struct {
 	AuthorizationEndpoint       string `json:"authorization_endpoint"`
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
 	TokenEndpoint               string `json:"token_endpoint"`
+	RevocationEndpoint          string `json:"revocation_endpoint"`
 }
 
 // DiscoverEndpoints finds where to log in for the management endpoint the way an MCP client does: its
@@ -77,6 +78,7 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 		Authorization:       asm.AuthorizationEndpoint,
 		DeviceAuthorization: asm.DeviceAuthorizationEndpoint,
 		Token:               asm.TokenEndpoint,
+		Revocation:          asm.RevocationEndpoint,
 		Resource:            mgmtKey(mgmtUrl),
 	}, nil
 }

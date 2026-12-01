@@ -4,6 +4,7 @@ import (
 	"cli-enonic/internal/app/commands/remote"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -105,26 +106,168 @@ func TestMissingScope(t *testing.T) {
 	}
 }
 
-func TestLoginWithScopeHintKeepsTheScopesTheLoginHas(t *testing.T) {
-	if got := loginWithScopeHint(nil, "read:content", "repo"); got != `enonic login --scope "read:content repo"` {
+func TestLoginWithScopeHintAddsToALoginWhoseScopesAreKnown(t *testing.T) {
+	if got := loginWithScopeHint(nil, "read:content", "repo"); got != `enonic login --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 	if got := loginWithScopeHint(nil, "", "repo"); got != `enonic login --scope "repo"` {
-		t.Errorf("unexpected hint %q", got)
-	}
-	if got := loginWithScopeHint(nil, "read:admin repo", "repo"); got != `enonic login --scope "read:admin repo"` {
-		t.Errorf("unexpected hint %q", got)
+		t.Errorf("a login of unknown scopes cannot be added to, got %q", got)
 	}
 }
 
 func TestLoginWithScopeHintNamesTheEnvironmentChosenWithTheFlag(t *testing.T) {
 	flagged := &remote.RemoteData{Name: "prod", Source: remote.SOURCE_FLAG}
-	if got := loginWithScopeHint(flagged, "read:content", "repo"); got != `enonic login --env prod --scope "read:content repo"` {
+	if got := loginWithScopeHint(flagged, "read:content", "repo"); got != `enonic login --env prod --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 	active := &remote.RemoteData{Name: "stage", Source: "enonic env use"}
 	if got := loginWithScopeHint(active, "", "repo"); got != `enonic login --scope "repo"` {
 		t.Errorf("the active environment needs no flag, got %q", got)
+	}
+}
+
+func TestScopeWithAddedIsTheLoginsScopesAndTheNewOnes(t *testing.T) {
+	setupTokenTest(t, true)
+	target := envTarget(t, "prod", "https://xp.example.com")
+	if _, err := ScopeWithAdded(target, "repo"); err == nil || !strings.Contains(err.Error(), "--scope") {
+		t.Fatalf("without a login: %v", err)
+	}
+
+	token := validToken("at")
+	if err := SaveAccessToken(target, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScopeWithAdded(target, "repo"); err == nil || !strings.Contains(err.Error(), "not known") {
+		t.Fatalf("a login of unknown scopes: %v", err)
+	}
+
+	token.Scope = "read:content app"
+	if err := SaveAccessToken(target, token); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := ScopeWithAdded(target, "repo,app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope != "read:content app repo" {
+		t.Errorf("unexpected scope %q", scope)
+	}
+}
+
+// revocationServer records the revocation requests it gets and answers them with the status
+func revocationServer(t *testing.T, status int) (*httptest.Server, *[]*http.Request) {
+	var requests []*http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		requests = append(requests, r)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+func TestRevokeLoginPostsTheRefreshTokenAsAForm(t *testing.T) {
+	server, requests := revocationServer(t, 200)
+	token := &AccessToken{TokenEndpoint: server.URL + "/token", RefreshToken: "rt-old", RevocationEndpoint: server.URL + "/revoke"}
+
+	if !RevokeLogin(http.DefaultClient, token, nil) {
+		t.Fatal("expected the login to be revoked")
+	}
+	if len(*requests) != 1 {
+		t.Fatalf("got %d requests", len(*requests))
+	}
+	r := (*requests)[0]
+	if r.Method != http.MethodPost || r.URL.Path != "/revoke" || r.URL.RawQuery != "" {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL)
+	}
+	if r.PostForm.Get("token") != "rt-old" || r.PostForm.Get("client_id") != CLI_CLIENT_ID {
+		t.Errorf("unexpected form %v", r.PostForm)
+	}
+}
+
+func TestRevokeLoginUsesTheDiscoveredEndpointOfTheSameTokenEndpoint(t *testing.T) {
+	server, requests := revocationServer(t, 200)
+	token := &AccessToken{TokenEndpoint: server.URL + "/token", RefreshToken: "rt-old"}
+
+	if RevokeLogin(http.DefaultClient, token, &OAuthEndpoints{Token: "https://other.example.com/token", Revocation: server.URL + "/revoke"}) {
+		t.Error("another authorization server's endpoint must not get the refresh token")
+	}
+	if RevokeLogin(http.DefaultClient, token, &OAuthEndpoints{Token: server.URL + "/token"}) {
+		t.Error("no endpoint, nothing to revoke at")
+	}
+	if len(*requests) != 0 {
+		t.Fatalf("got %d requests", len(*requests))
+	}
+	if !RevokeLogin(http.DefaultClient, token, &OAuthEndpoints{Token: server.URL + "/token", Revocation: server.URL + "/revoke"}) {
+		t.Error("expected the login to be revoked")
+	}
+}
+
+func TestRevokeLoginThatFailsOrHasNothingToRevokeIsQuiet(t *testing.T) {
+	server, requests := revocationServer(t, 503)
+	if RevokeLogin(http.DefaultClient, &AccessToken{TokenEndpoint: server.URL + "/token", RefreshToken: "rt",
+		RevocationEndpoint: server.URL + "/revoke"}, nil) {
+		t.Error("a refusal is not a revocation")
+	}
+	if len(*requests) != 1 {
+		t.Fatalf("got %d requests", len(*requests))
+	}
+	if RevokeLogin(http.DefaultClient, &AccessToken{TokenEndpoint: server.URL + "/token", RevocationEndpoint: server.URL + "/revoke"}, nil) {
+		t.Error("a login without a refresh token has nothing to revoke")
+	}
+	if RevokeLogin(http.DefaultClient, nil, nil) {
+		t.Error("no login")
+	}
+	if RevokeLogin(http.DefaultClient, &AccessToken{TokenEndpoint: "http://127.0.0.1:1/token", RefreshToken: "rt",
+		RevocationEndpoint: "http://127.0.0.1:1/revoke"}, nil) {
+		t.Error("an unreachable server")
+	}
+	if len(*requests) != 1 {
+		t.Fatalf("got %d requests", len(*requests))
+	}
+}
+
+func TestMayRevokeAt(t *testing.T) {
+	for _, test := range []struct {
+		endpoint, tokenEndpoint string
+		want                    bool
+	}{
+		{"https://idp.example.com/revoke", "https://xp.example.com/token", true},
+		{"http://localhost:8080/revoke", "http://localhost:8080/token", true},
+		{"http://127.0.0.1:8080/revoke", "https://xp.example.com/token", true},
+		{"http://[::1]:8080/revoke", "https://xp.example.com/token", true},
+		{"http://xp.example.com:4848/revoke", "http://xp.example.com:4848/token", true},
+		{"http://xp.example.com/revoke", "https://xp.example.com/token", false},
+		{"http://other.example.com/revoke", "http://xp.example.com/token", false},
+		{"https://idp.example.com/revoke?token=x", "https://idp.example.com/token", false},
+		{"ftp://idp.example.com/revoke", "https://idp.example.com/token", false},
+		{"", "https://idp.example.com/token", false},
+	} {
+		if got := mayRevokeAt(test.endpoint, test.tokenEndpoint); got != test.want {
+			t.Errorf("mayRevokeAt(%q, %q) = %v", test.endpoint, test.tokenEndpoint, got)
+		}
+	}
+}
+
+func TestTheRevocationEndpointIsKeptWithTheLoginAndAcrossRefresh(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, 200, map[string]interface{}{"access_token": "at2", "expires_in": 3600})
+	}))
+	defer server.Close()
+	endpoints := &OAuthEndpoints{Token: server.URL + "/token", Revocation: server.URL + "/revoke"}
+	token, err := newLoginToken(endpoints, &tokenResponse{AccessToken: "at", RefreshToken: "rt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.RevocationEndpoint != server.URL+"/revoke" {
+		t.Fatalf("unexpected endpoint %q", token.RevocationEndpoint)
+	}
+	refreshed, err := refreshAccessToken(http.DefaultClient, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.RevocationEndpoint != server.URL+"/revoke" {
+		t.Fatalf("unexpected endpoint after refresh %q", refreshed.RevocationEndpoint)
 	}
 }
 
@@ -139,7 +282,7 @@ func TestScopesAShellWouldActOnAreLeftOut(t *testing.T) {
 	if got := MissingScope(res); got != "" {
 		t.Errorf("MissingScope = %q", got)
 	}
-	if got := loginWithScopeHint(nil, "read:content `id` a;b a\"b", "repo"); got != `enonic login --scope "read:content repo"` {
+	if got := loginWithScopeHint(nil, "read:content", "repo `id` a;b a\"b"); got != `enonic login --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 }

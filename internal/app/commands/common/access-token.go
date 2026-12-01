@@ -35,6 +35,9 @@ type OAuthEndpoints struct {
 	// offer it
 	DeviceAuthorization string
 	Token               string
+	// Revocation is the revocation endpoint (RFC 7009), where a login that is replaced or logged out is ended,
+	// empty if the server does not name one
+	Revocation string
 	// Resource is the management endpoint the token is asked for (RFC 8707), empty for the ID provider's
 	// default audience
 	Resource string
@@ -51,6 +54,8 @@ type AccessToken struct {
 	ExpiresAt     int64  `json:"expiresAt"`
 	// Scope is the space separated scopes the login was granted, empty when the server did not say
 	Scope string `json:"scope,omitempty"`
+	// RevocationEndpoint is where the login is ended, empty when the server named none at login
+	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
 }
 
 func (t *AccessToken) isExpired() bool {
@@ -247,14 +252,82 @@ func plainScopes(scopes ...string) string {
 	return strings.Join(plain, " ")
 }
 
-// loginWithScopeHint is the command that logs in again to the target with the scopes its login has and the missing
-// ones. It names the environment chosen with --env, which the next command would not know of
+// loginWithScopeHint is the command that adds the missing scopes to the target's login. A login whose scopes are
+// not known cannot be added to, so the command then names the missing scopes as all it asks for. It names the
+// environment chosen with --env, which the next command would not know of
 func loginWithScopeHint(target *remote.RemoteData, held, missing string) string {
 	env := ""
 	if target != nil && target.Source == remote.SOURCE_FLAG && remote.ValidEnvName(target.Name) {
 		env = " --env " + target.Name
 	}
-	return fmt.Sprintf("enonic login%s --scope \"%s\"", env, plainScopes(held, missing))
+	option := "--add-scope"
+	if strings.TrimSpace(held) == "" {
+		option = "--scope"
+	}
+	return fmt.Sprintf("enonic login%s %s \"%s\"", env, option, plainScopes(missing))
+}
+
+// ScopeWithAdded is the scopes the target's login holds followed by the added ones, for a login that widens it
+func ScopeWithAdded(target *remote.RemoteData, added string) (string, error) {
+	_, token := storedToken(target)
+	if token == nil {
+		return "", fmt.Errorf("not logged in to %s, so there is no login to add a scope to. Use --scope", TargetLabel(target))
+	}
+	if token.Scope == "" {
+		return "", fmt.Errorf("the scopes of the login to %s are not known. Name every scope it should have with --scope",
+			TargetLabel(target))
+	}
+	return NormalizeScope(token.Scope, added), nil
+}
+
+// StoredAccessToken is the login stored for the target and its current url, or nil if there is none
+func StoredAccessToken(target *remote.RemoteData) *AccessToken {
+	_, token := storedToken(target)
+	return token
+}
+
+// RevokeLogin ends the login at its authorization server (RFC 7009), so its refresh token is of no use once the
+// CLI lets go of it. It reports whether the server took the request. The endpoint is the one the login was made
+// with, or else the discovered one of the same token endpoint. A login without a refresh token or without an
+// endpoint is left to expire
+func RevokeLogin(client *http.Client, token *AccessToken, discovered *OAuthEndpoints) bool {
+	if token == nil || token.RefreshToken == "" {
+		return false
+	}
+	endpoint := token.RevocationEndpoint
+	if endpoint == "" && discovered != nil && discovered.Token == token.TokenEndpoint {
+		endpoint = discovered.Revocation
+	}
+	if !mayRevokeAt(endpoint, token.TokenEndpoint) {
+		return false
+	}
+	res, err := client.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {CLI_CLIENT_ID}})
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusOK
+}
+
+// mayRevokeAt tells whether the refresh token may be posted to the revocation endpoint: over https, to this
+// machine, or to the host the token endpoint is on, which gets the refresh token anyway
+func mayRevokeAt(endpoint, tokenEndpoint string) bool {
+	revocation, err := url.Parse(endpoint)
+	if err != nil || revocation.Host == "" || revocation.RawQuery != "" {
+		return false
+	}
+	switch revocation.Scheme {
+	case "https":
+		return true
+	case "http":
+		switch strings.ToLower(revocation.Hostname()) {
+		case "localhost", "127.0.0.1", "::1":
+			return true
+		}
+		issuing, err := url.Parse(tokenEndpoint)
+		return err == nil && issuing.Scheme == "http" && strings.EqualFold(issuing.Host, revocation.Host)
+	}
+	return false
 }
 
 // exit ends the command, swapped in tests
@@ -279,7 +352,8 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if res.Error != "" {
 		return nil, &loginRejectedError{res.asError()}
 	}
-	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource}, &res)
+	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource,
+		Revocation: token.RevocationEndpoint}, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +388,8 @@ func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken
 		RefreshToken:  res.RefreshToken,
 		ExpiresAt:     time.Now().Add(time.Duration(res.ExpiresIn) * time.Second).Unix(),
 		Scope:         NormalizeScope(res.Scope),
+
+		RevocationEndpoint: endpoints.Revocation,
 	}, nil
 }
 
