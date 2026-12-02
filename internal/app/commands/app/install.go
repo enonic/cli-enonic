@@ -31,9 +31,17 @@ var Install = cli.Command{
 			Name:  "file",
 			Usage: "Application file",
 		},
+		cli.StringFlag{
+			Name: "sha512",
+			Usage: "SHA-512 checksum of the application at --url, in hex. The server refuses the application " +
+				"when what it downloads does not match",
+		},
 		common.FORCE_FLAG,
 	}, common.AUTH_AND_TLS_FLAGS...)),
 	Action: func(c *cli.Context) error {
+		if err := validateSha512(c); err != nil {
+			return cli.NewExitError(err.Error(), 1)
+		}
 
 		file, url := ensureURLOrFileFlag(c)
 
@@ -73,6 +81,26 @@ func InstallFromFile(c *cli.Context, file string) InstallResult {
 
 func InstallFromUrl(c *cli.Context, url string) InstallResult {
 	return installApp(c, "", url)
+}
+
+// sha512Flag is the --sha512 checksum as given, empty when not given. The server judges the value
+func sha512Flag(c *cli.Context) string {
+	return c.String("sha512")
+}
+
+// validateSha512 refuses a checksum given without --url or with --file: the CLI uploads a --file itself,
+// so there is nothing for the server to check
+func validateSha512(c *cli.Context) error {
+	if !c.IsSet("sha512") {
+		return nil
+	}
+	if strings.TrimSpace(c.String("url")) == "" {
+		return errors.New("--sha512 is the checksum of the application at --url, and needs --url")
+	}
+	if strings.TrimSpace(c.String("file")) != "" {
+		return errors.New("--sha512 cannot be used with --file")
+	}
+	return nil
 }
 
 func ensureURLOrFileFlag(c *cli.Context) (string, string) {
@@ -142,6 +170,9 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool
 		contentType = "application/json"
 		params := map[string]string{
 			"URL": urlParam,
+		}
+		if c.IsSet("sha512") {
+			params["sha512"] = sha512Flag(c)
 		}
 		json.NewEncoder(body).Encode(params)
 	} else {
