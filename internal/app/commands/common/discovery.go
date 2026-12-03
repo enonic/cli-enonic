@@ -25,6 +25,8 @@ type authorizationServerMetadata struct {
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
 	TokenEndpoint               string `json:"token_endpoint"`
 	RevocationEndpoint          string `json:"revocation_endpoint"`
+	// the algorithms DPoP proofs are taken in (RFC 9449 section 5.1), absent without DPoP
+	DpopSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
 }
 
 // DiscoverEndpoints finds where to log in for the management endpoint: the Bearer challenge of an
@@ -85,6 +87,7 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 		Token:               asm.TokenEndpoint,
 		Revocation:          revocation,
 		Resource:            mgmtKey(mgmtUrl),
+		DpopAlgs:            asm.DpopSigningAlgValuesSupported,
 	}, nil
 }
 
@@ -150,6 +153,12 @@ func resourceMetadataFromChallenge(client *http.Client, resource string) (string
 // bearerChallengeParams reads the auth-params of the Bearer challenge in a WWW-Authenticate header value,
 // which can hold several challenges
 func bearerChallengeParams(header string) (map[string]string, bool) {
+	return challengeParams(header, "Bearer")
+}
+
+// challengeParams reads the auth-params of the challenge of the scheme in a WWW-Authenticate header value,
+// which can hold several challenges
+func challengeParams(header, scheme string) (map[string]string, bool) {
 	var params map[string]string
 	rest := header
 	for rest != "" {
@@ -160,7 +169,7 @@ func bearerChallengeParams(header string) (map[string]string, bool) {
 		case !isParam && params != nil:
 			return params, true
 		case !isParam:
-			if strings.EqualFold(name, "Bearer") {
+			if strings.EqualFold(name, scheme) {
 				params = make(map[string]string)
 			}
 		case params != nil:

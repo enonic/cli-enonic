@@ -38,7 +38,12 @@ var Login = cli.Command{
 		"address of the page it lands on into the CLI.\n\n" +
 		"   --scope limits what the login may do, e.g. 'read:full' for a login that only reads. A command the login has " +
 		"no scope for says which one it needs: --add-scope asks for it together with the scopes the login already has. " +
-		"Logging in again replaces the login, and the one it replaces is ended at the authorization server.",
+		"Logging in again replaces the login, and the one it replaces is ended at the authorization server.\n\n" +
+		"   --dpop binds the login to a private key that never leaves this machine (DPoP, RFC 9449): every request " +
+		"is signed with it, so an access token or a refresh token that leaks is of no use to anyone else. The " +
+		"server has to offer it. The key is kept in the macOS Keychain on macOS and in the login's file under " +
+		"tokens/ in the CLI's home elsewhere, e.g. in a container; " + common.DPOP_KEY_STORE_ENV_VAR + "=" +
+		common.DPOP_KEY_STORE_FILE + " or =" + common.DPOP_KEY_STORE_KEYCHAIN + " chooses.",
 	Flags: []cli.Flag{
 		cli.BoolFlag{
 			Name:  "browser",
@@ -57,6 +62,12 @@ var Login = cli.Command{
 		cli.StringFlag{
 			Name:  "auth-server",
 			Usage: "Issuer url of the authorization server to log in at, instead of the one OAuth discovery finds",
+		},
+		cli.BoolFlag{
+			Name: "dpop",
+			Usage: "Bind the login to a key made for it (DPoP, RFC 9449): its tokens are of no use without the key, " +
+				"which is kept in the macOS Keychain, or elsewhere in the login's file. " + common.DPOP_KEY_STORE_ENV_VAR +
+				" set to '" + common.DPOP_KEY_STORE_FILE + "' or '" + common.DPOP_KEY_STORE_KEYCHAIN + "' says where",
 		},
 		common.CLIENT_KEY_FLAG,
 		common.CLIENT_CERT_FLAG,
@@ -95,6 +106,18 @@ var Login = cli.Command{
 		}
 
 		endpoints.Scope = scope
+		if c.Bool("dpop") {
+			if !endpoints.OffersDpop() {
+				return cli.NewExitError(fmt.Sprintf("The authorization server of %s does not offer DPoP with %s. "+
+					"Run 'enonic login' without --dpop.", common.TargetLabel(target), common.DPOP_ALG), 1)
+			}
+			if err := common.CheckDpopKeyStore(); err != nil {
+				return cli.NewExitError(err.Error(), 1)
+			}
+			if endpoints.Dpop, err = common.NewDpopKey(); err != nil {
+				return cli.NewExitError(fmt.Sprintf("Could not make a DPoP key: %v", err), 1)
+			}
+		}
 
 		var token *common.AccessToken
 		if c.Bool("browser") {
@@ -107,11 +130,16 @@ var Login = cli.Command{
 		}
 
 		if err := common.SaveAccessToken(target, token); err != nil {
+			// a login that is not kept is not left behind at the server either
+			common.RevokeLogin(client, token, endpoints)
 			return cli.NewExitError(fmt.Sprintf("\nCould not save access token: %v", err), 1)
 		}
 		endLogin(client, replaced, endpoints, os.Stderr)
 		fmt.Fprintln(os.Stderr, "Done")
 		fmt.Fprintf(os.Stderr, "Logged in to %s\n", common.TargetLabel(target))
+		if token.IsDpop() {
+			fmt.Fprintf(os.Stderr, "The login is bound to a DPoP key kept in the %s\n", token.DpopKeyStoreLabel())
+		}
 		if token.Scope != "" && token.Scope != endpoints.RequestedScope() {
 			fmt.Fprintf(os.Stderr, "Granted scopes: %s\n", token.Scope)
 		}
