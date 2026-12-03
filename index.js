@@ -93,6 +93,8 @@ if (argv) {
         });
         child.on('exit', (code, signal) => {
             if (signal) {
+                // the exit status a shell gives, for a signal Node ignores, such as SIGPIPE
+                process.exitCode = 128 + (require('os').constants.signals[signal] ?? 0);
                 process.kill(process.pid, signal);
             } else {
                 process.exit(code ?? 1);
