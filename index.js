@@ -86,9 +86,21 @@ if (argv) {
         }
 
         const {spawn} = require('child_process');
-        spawn(opts.binPath, argv.slice(2), { stdio: 'inherit' });
+        const child = spawn(opts.binPath, argv.slice(2), { stdio: 'inherit' });
+        child.on('error', (e) => {
+            console.error(e);
+            process.exit(1);
+        });
+        child.on('exit', (code, signal) => {
+            if (signal) {
+                process.kill(process.pid, signal);
+            } else {
+                process.exit(code ?? 1);
+            }
+        });
     }
     catch (e) {
         console.error(e);
+        process.exit(1);
     }
 }
