@@ -83,7 +83,7 @@ Where the key is kept:
 |The default everywhere else, e.g. on Linux and in a container. The key is stored beside the refresh token in the login's file under `tokens/`, which only the user can read. Here the key protects a token that leaks on its way or from a log, not one read from this file.
 |===
 
-`ENONIC_CLI_DPOP_KEY_STORE` chooses the place: `file` for the login's file, `keychain` for the credential store of the operating system (the macOS Keychain, the Windows Credential Manager, the Secret Service on Linux). A `keychain` that was asked for and cannot be used fails the login.
+`ENONIC_CLI_DPOP_KEY_STORE` chooses the place: `file` for the login's file, `keychain` for the credential store of the operating system (the macOS Keychain, the Windows Credential Manager, the Secret Service on Linux). A `keychain` that was asked for and cannot be used is reported before the login starts.
 
 ==== In a container
 

@@ -752,6 +752,9 @@ func TestKeyIsKeptInTheFileWhenTheKeychainFails(t *testing.T) {
 	keyring.MockInitWithError(errors.New("keychain is locked"))
 	t.Cleanup(keyring.MockInit)
 	onOperatingSystem(t, "darwin")
+	if err := CheckDpopKeyStore(); err != nil {
+		t.Fatalf("the login was not started although the file takes the key: %v", err)
+	}
 	xp := newDpopXp(t)
 	key := newTestKey(t)
 	target := envTarget(t, "prod", "https://prod.example")
@@ -784,8 +787,15 @@ func TestKeyStoreNamedInTheEnvironment(t *testing.T) {
 	}
 	RemoveAccessToken(target)
 
-	// a keychain that was asked for and fails is an error: the key goes nowhere else
+	if err := CheckDpopKeyStore(); err != nil {
+		t.Fatalf("a keychain that works was refused: %v", err)
+	}
+
+	// a keychain that was asked for and fails is an error: the key goes nowhere else, and the login is not started
 	keyring.MockInitWithError(errors.New("no keychain here"))
+	if err := CheckDpopKeyStore(); err == nil || !strings.Contains(err.Error(), "no keychain here") {
+		t.Fatalf("a keychain that fails was taken: %v", err)
+	}
 	err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at"))
 	if err == nil || !strings.Contains(err.Error(), "no keychain here") || HasAccessToken(target) {
 		t.Fatalf("err %v, login kept: %v", err, HasAccessToken(target))
@@ -795,6 +805,9 @@ func TestKeyStoreNamedInTheEnvironment(t *testing.T) {
 	keyring.MockInit()
 	onOperatingSystem(t, "darwin")
 	t.Setenv(DPOP_KEY_STORE_ENV_VAR, "file")
+	if err := CheckDpopKeyStore(); err != nil {
+		t.Fatal(err)
+	}
 	if err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at")); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,10 @@ package commands
 import (
 	"cli-enonic/internal/app/commands/common"
 	"cli-enonic/internal/app/commands/remote"
+	"cli-enonic/internal/app/util"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -94,7 +97,28 @@ func TestLoginWithDpopKeepsTheKeyInTheKeychain(t *testing.T) {
 	}
 }
 
-func TestLoginThatCannotKeepItsKeyIsEnded(t *testing.T) {
+func TestLoginThatCannotBeKeptIsEnded(t *testing.T) {
+	xp := newFakeXp(t)
+	xp.dpopAlgs = []string{"ES256"}
+	run := loginApp(t, xp)
+	// a file where the directory of the logins goes, so the login cannot be saved
+	tokens := util.GetInEnonicDir("tokens")
+	if err := os.MkdirAll(filepath.Dir(tokens), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokens, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run("login", "--dpop"); err == nil || !strings.Contains(err.Error(), "Could not save access token") {
+		t.Fatalf("got %v", err)
+	}
+	if len(xp.revoked) != 1 || xp.revoked[0].Get("token") != "rt1" {
+		t.Fatalf("the login was left behind at the server, revoked %v", xp.revoked)
+	}
+}
+
+func TestLoginWithDpopRefusesAKeychainThatCannotBeUsedBeforeLoggingIn(t *testing.T) {
 	xp := newFakeXp(t)
 	xp.dpopAlgs = []string{"ES256"}
 	run := loginApp(t, xp)
@@ -102,15 +126,11 @@ func TestLoginThatCannotKeepItsKeyIsEnded(t *testing.T) {
 	keyring.MockInitWithError(errors.New("no keychain here"))
 	t.Cleanup(keyring.MockInit)
 
-	err := run("login", "--dpop")
-	if err == nil || !strings.Contains(err.Error(), "no keychain here") {
+	if err := run("login", "--dpop"); err == nil || !strings.Contains(err.Error(), "no keychain here") {
 		t.Fatalf("got %v", err)
 	}
-	if common.HasAccessToken(remote.GetActiveRemote()) {
-		t.Fatal("a login without its key was kept")
-	}
-	if len(xp.revoked) != 1 || xp.revoked[0].Get("token") != "rt1" {
-		t.Fatalf("the login was left behind at the server, revoked %v", xp.revoked)
+	if xp.logins != 0 || len(xp.askedScopes) != 0 {
+		t.Fatal("the login was started all the same")
 	}
 }
 

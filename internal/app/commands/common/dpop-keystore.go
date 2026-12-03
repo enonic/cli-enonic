@@ -28,6 +28,8 @@ const dpopKeychainService = "enonic-cli-dpop"
 // dpopKeyStore keeps the private key of a login
 type dpopKeyStore interface {
 	name() string
+	// available tells why the store cannot be used, or nil if it can
+	available() error
 	save(account, key string, token *AccessToken) error
 	load(account string, token *AccessToken) (string, error)
 	remove(account string) error
@@ -37,6 +39,16 @@ type keychainKeyStore struct{}
 
 func (keychainKeyStore) name() string {
 	return DPOP_KEY_STORE_KEYCHAIN
+}
+
+// dpopKeychainProbe is an account no login has: a file name without a name before .json
+const dpopKeychainProbe = ".probe"
+
+func (keychainKeyStore) available() error {
+	if _, err := keyring.Get(dpopKeychainService, dpopKeychainProbe); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 func (keychainKeyStore) save(account, key string, token *AccessToken) error {
@@ -66,6 +78,10 @@ type fileKeyStore struct{}
 
 func (fileKeyStore) name() string {
 	return DPOP_KEY_STORE_FILE
+}
+
+func (fileKeyStore) available() error {
+	return nil
 }
 
 func (fileKeyStore) save(_, key string, token *AccessToken) error {
@@ -114,11 +130,19 @@ func dpopKeyStores() ([]dpopKeyStore, error) {
 	return []dpopKeyStore{fileKeyStore{}}, nil
 }
 
-// CheckDpopKeyStore tells whether DPOP_KEY_STORE_ENV_VAR names a store, before a login is made that could not
-// be kept
+// CheckDpopKeyStore tells whether there is a store to keep the key in, before a login is made that could not be
+// kept: DPOP_KEY_STORE_ENV_VAR names a store, and a store that is the only one to try can be used
 func CheckDpopKeyStore() error {
-	_, err := dpopKeyStores()
-	return err
+	stores, err := dpopKeyStores()
+	if err != nil {
+		return err
+	}
+	if len(stores) == 1 {
+		if err := stores[0].available(); err != nil {
+			return fmt.Errorf("the %s cannot be used to keep the DPoP key: %v", dpopKeyStoreLabel(stores[0].name()), err)
+		}
+	}
+	return nil
 }
 
 // dpopAccount names the key of the login kept in the token file, in a store outside the file
