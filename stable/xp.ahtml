@@ -442,6 +442,11 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <div id="toctitle">Table of Contents</div>
 <ul class="sectlevel1">
 <li><a href="#environment_variables">Environment variables</a></li>
+<li><a href="#login">Login</a>
+<ul class="sectlevel2">
+<li><a href="#login_bound_to_a_key_dpop">Login bound to a key (DPoP)</a></li>
+</ul>
+</li>
 <li><a href="#snapshot">Snapshot</a>
 <ul class="sectlevel2">
 <li><a href="#create">Create</a></li>
@@ -557,6 +562,10 @@ For these commands to work, the CLI must have access to the <a href="https://dev
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>ENONIC_CLI_CLIENT_CERT</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path to the client certificate file to use for authentication with the remote server. Requires <code>--client-key</code> to be specified as well when establishing a mutual TLS (mTLS) session.</p></td>
 </tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>ENONIC_CLI_DPOP_KEY_STORE</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Where <code>enonic login --dpop</code> keeps the key of the login: <code>keychain</code> or <code>file</code>. Default is the macOS Keychain on macOS and the login&#8217;s file elsewhere. See <a href="#login_bound_to_a_key_dpop">Login bound to a key (DPoP)</a>.</p></td>
+</tr>
 </tbody>
 </table>
 <div class="admonitionblock note">
@@ -570,6 +579,94 @@ Credentials passed via command line overrides the environment variables.
 </td>
 </tr>
 </table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="login"><a class="link" href="#login">Login</a></h2>
+<div class="sectionbody">
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<code>enonic login</code> is a beta feature for XP 8.2 and later. Set <code>ENONIC_CLI_BETA=true</code> to use it.
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Instead of a user name and password, the CLI can log in to the management endpoint in a browser and keep an access token for it:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre>$ enonic login [--browser] [--dpop] [--scope &lt;scopes&gt;] [&lt;environment name&gt; | &lt;management url&gt;]
+$ enonic logout</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The login is kept in its own file under <code>tokens/</code> in the CLI&#8217;s home (<code>.enonic</code>), and <code>enonic logout</code> ends and forgets it.</p>
+</div>
+<div class="sect2">
+<h3 id="login_bound_to_a_key_dpop"><a class="link" href="#login_bound_to_a_key_dpop">Login bound to a key (DPoP)</a></h3>
+<div class="paragraph">
+<p>With <code>--dpop</code> the login is bound to a private key the CLI makes for it (<a href="https://www.rfc-editor.org/rfc/rfc9449">DPoP, RFC 9449</a>):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre>$ enonic login --dpop</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Every request is then signed with the key, which never leaves the machine. An access token or a refresh token that leaks, from a log or on the network, is of no use to anyone without the key. The XP instance has to offer DPoP; <code>enonic login --dpop</code> says so when it does not. Each login gets its own key, and the key goes when the login goes: on <code>enonic logout</code>, when logging in again, and when the server no longer takes the login.</p>
+</div>
+<div class="paragraph">
+<p>Where the key is kept:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 75%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Where</th>
+<th class="tableblock halign-left valign-top">When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">macOS Keychain</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The default on macOS. The key is a generic password of the service <code>enonic-cli-dpop</code>, under an account of its own for each login: the name of the login&#8217;s file and random characters, which the login&#8217;s file names. If the Keychain cannot be written, the CLI says so and keeps the key in the login&#8217;s file.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The login&#8217;s file</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The default everywhere else, e.g. on Linux and in a container. The key is stored beside the refresh token in the login&#8217;s file under <code>tokens/</code>, which only the user can read. Here the key protects a token that leaks on its way or from a log, not one read from this file.</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p><code>ENONIC_CLI_DPOP_KEY_STORE</code> chooses the place: <code>file</code> for the login&#8217;s file, <code>keychain</code> for the credential store of the operating system (the macOS Keychain, the Windows Credential Manager, the Secret Service on Linux). A <code>keychain</code> that was asked for and cannot be used is reported before the login starts.</p>
+</div>
+<div class="sect3">
+<h4 id="in_a_container"><a class="link" href="#in_a_container">In a container</a></h4>
+<div class="paragraph">
+<p>A container has no keychain, so the key is kept in the login&#8217;s file. Both go with the container unless the CLI&#8217;s home is kept: mount a volume at <code>.enonic/tokens</code> (or set <code>ENONIC_CLI_HOME_PATH</code> to a mounted directory) to keep a login across containers.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre>$ docker run -it -e ENONIC_CLI_BETA=true -v enonic-tokens:/root/.enonic/tokens &lt;image&gt; enonic login --dpop https://xp.example.com:4848</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A token file copied to another machine without its key, e.g. one whose key is in a keychain, is of no use there: log in again with <code>enonic login --dpop</code>.</p>
+</div>
+<div class="paragraph">
+<p>A proof is good for about a minute around the server&#8217;s time. When the clock of the machine or the container is further off, the CLI signs once more by the time the server tells.</p>
+</div>
+</div>
 </div>
 </div>
 </div>
@@ -2734,7 +2831,7 @@ Using the <code>-b</code> option will remove the underlying blobs, meaning resto
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-10-15 06:44:18 UTC
+Last updated 2026-12-04 12:37:39 UTC
 </div>
 </div>
 </body>
