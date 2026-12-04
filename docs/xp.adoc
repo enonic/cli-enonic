@@ -77,7 +77,7 @@ Where the key is kept:
 |When
 
 |macOS Keychain
-|The default on macOS. The key is a generic password of the service `enonic-cli-dpop`. If the Keychain cannot be written, the CLI says so and keeps the key in the login's file.
+|The default on macOS. The key is a generic password of the service `enonic-cli-dpop`, under an account of its own for each login: the name of the login's file and random characters, which the login's file names. If the Keychain cannot be written, the CLI says so and keeps the key in the login's file.
 
 |The login's file
 |The default everywhere else, e.g. on Linux and in a container. The key is stored beside the refresh token in the login's file under `tokens/`, which only the user can read. Here the key protects a token that leaks on its way or from a log, not one read from this file.

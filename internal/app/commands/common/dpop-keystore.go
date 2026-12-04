@@ -1,6 +1,8 @@
 package common
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +24,7 @@ const DPOP_KEY_STORE_KEYCHAIN = "keychain"
 // DPOP_KEY_STORE_FILE keeps the key in the login's token file, beside its refresh token
 const DPOP_KEY_STORE_FILE = "file"
 
-// the service the keys are filed under in the credential store; the account is the name of the login's token file
+// the service the keys are filed under in the credential store; the account is the login's DpopKeyId
 const dpopKeychainService = "enonic-cli-dpop"
 
 // dpopKeyStore keeps the private key of a login
@@ -30,9 +32,12 @@ type dpopKeyStore interface {
 	name() string
 	// available tells why the store cannot be used, or nil if it can
 	available() error
-	save(account, key string, token *AccessToken) error
-	load(account string, token *AccessToken) (string, error)
-	remove(account string) error
+	// save keeps the key and notes in the token where: a store outside the token file files it under an id of
+	// its own for this login, the token's DpopKeyId
+	save(tokenPath, key string, token *AccessToken) error
+	load(token *AccessToken) (string, error)
+	// remove forgets the key of the token's login, if the store keeps it outside the token file
+	remove(token *AccessToken) error
 }
 
 type keychainKeyStore struct{}
@@ -41,7 +46,7 @@ func (keychainKeyStore) name() string {
 	return DPOP_KEY_STORE_KEYCHAIN
 }
 
-// dpopKeychainProbe is an account no login has: a file name without a name before .json
+// dpopKeychainProbe is an account no login has: an id starts with the name of the login's token file
 const dpopKeychainProbe = ".probe"
 
 func (keychainKeyStore) available() error {
@@ -51,27 +56,49 @@ func (keychainKeyStore) available() error {
 	return nil
 }
 
-func (keychainKeyStore) save(account, key string, token *AccessToken) error {
-	if err := keyring.Set(dpopKeychainService, account, key); err != nil {
+func (keychainKeyStore) save(tokenPath, key string, token *AccessToken) error {
+	id, err := newDpopKeyId(tokenPath)
+	if err != nil {
 		return err
 	}
+	if err := keyring.Set(dpopKeychainService, id, key); err != nil {
+		return err
+	}
+	token.DpopKeyId = id
 	token.DpopKey = ""
 	return nil
 }
 
-func (keychainKeyStore) load(account string, _ *AccessToken) (string, error) {
-	key, err := keyring.Get(dpopKeychainService, account)
+func (keychainKeyStore) load(token *AccessToken) (string, error) {
+	if token.DpopKeyId == "" {
+		return "", errors.New("the login does not say which key in the keychain is its own")
+	}
+	key, err := keyring.Get(dpopKeychainService, token.DpopKeyId)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", errors.New("it is not in the keychain")
 	}
 	return key, err
 }
 
-func (keychainKeyStore) remove(account string) error {
-	if err := keyring.Delete(dpopKeychainService, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+func (keychainKeyStore) remove(token *AccessToken) error {
+	if token.DpopKeyId == "" {
+		return nil
+	}
+	if err := keyring.Delete(dpopKeychainService, token.DpopKeyId); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return err
 	}
 	return nil
+}
+
+// newDpopKeyId is the id a key is filed under outside the token file: the name of the login's token file, to
+// tell the entries apart by eye, and random characters that make it the id of this login alone. Logins of the
+// same name in different CLI homes, and a login and the one that replaces it, each have their own
+func newDpopKeyId(tokenPath string) (string, error) {
+	random := make([]byte, 8)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(filepath.Base(tokenPath), ".json") + "." + hex.EncodeToString(random), nil
 }
 
 type fileKeyStore struct{}
@@ -85,18 +112,19 @@ func (fileKeyStore) available() error {
 }
 
 func (fileKeyStore) save(_, key string, token *AccessToken) error {
+	token.DpopKeyId = ""
 	token.DpopKey = key
 	return nil
 }
 
-func (fileKeyStore) load(_ string, token *AccessToken) (string, error) {
+func (fileKeyStore) load(token *AccessToken) (string, error) {
 	if token.DpopKey == "" {
 		return "", errors.New("it is not in the token file")
 	}
 	return token.DpopKey, nil
 }
 
-func (fileKeyStore) remove(string) error {
+func (fileKeyStore) remove(*AccessToken) error {
 	return nil
 }
 
@@ -145,12 +173,7 @@ func CheckDpopKeyStore() error {
 	return nil
 }
 
-// dpopAccount names the key of the login kept in the token file, in a store outside the file
-func dpopAccount(tokenPath string) string {
-	return strings.TrimSuffix(filepath.Base(tokenPath), ".json")
-}
-
-// storeDpopKey puts the key of a new login in its store and names the store in the token
+// storeDpopKey puts the key of a new login in its store and names the store, and the key's id in it, in the token
 func storeDpopKey(tokenPath string, token *AccessToken) error {
 	key, err := token.dpop.Pem()
 	if err != nil {
@@ -161,7 +184,7 @@ func storeDpopKey(tokenPath string, token *AccessToken) error {
 		return err
 	}
 	for i, store := range stores {
-		if err = store.save(dpopAccount(tokenPath), key, token); err == nil {
+		if err = store.save(tokenPath, key, token); err == nil {
 			token.DpopKeyStore = store.name()
 			return nil
 		}
@@ -181,32 +204,33 @@ func dpopKeyStoreLabel(name string) string {
 }
 
 // loadDpopKey reads the key of a DPoP login from the store the token names
-func loadDpopKey(tokenPath string, token *AccessToken) (*DpopKey, error) {
+func loadDpopKey(token *AccessToken) (*DpopKey, error) {
 	store, err := dpopKeyStoreNamed(token.DpopKeyStore)
 	if err != nil {
 		return nil, err
 	}
-	text, err := store.load(dpopAccount(tokenPath), token)
+	text, err := store.load(token)
 	if err != nil {
 		return nil, err
 	}
 	return ParseDpopKey(text)
 }
 
-// forgetDpopKey removes the key of the login in the token file from a store outside the file, unless the login
-// that takes its place keeps its key there under the same name. It is best effort: the key is of no use
+// forgetDpopKey removes the key of the login from a store outside its token file. It is for a login that is
+// gone: its token file was removed or replaced, or was never written. It is best effort: the key is of no use
 // without the login
-func forgetDpopKey(tokenPath string, replacement *AccessToken) {
-	old := readTokenQuietly(tokenPath)
-	if old == nil || old.DpopKeyStore == "" || old.DpopKeyStore == DPOP_KEY_STORE_FILE {
+func forgetDpopKey(token *AccessToken) {
+	if token == nil || token.DpopKeyStore == "" {
 		return
 	}
-	if replacement != nil && replacement.DpopKeyStore == old.DpopKeyStore {
-		return
-	}
-	if store, err := dpopKeyStoreNamed(old.DpopKeyStore); err == nil {
-		if err := store.remove(dpopAccount(tokenPath)); err != nil {
+	if store, err := dpopKeyStoreNamed(token.DpopKeyStore); err == nil {
+		if err := store.remove(token); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not remove the DPoP key of the login from the %s: %v\n", dpopKeyStoreLabel(store.name()), err)
 		}
 	}
+}
+
+// sameDpopKey tells whether the two logins keep one and the same key outside their token files
+func sameDpopKey(a, b *AccessToken) bool {
+	return a.DpopKeyId != "" && a.DpopKeyId == b.DpopKeyId && a.DpopKeyStore == b.DpopKeyStore
 }

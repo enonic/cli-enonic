@@ -76,6 +76,9 @@ type AccessToken struct {
 	TokenType string `json:"tokenType,omitempty"`
 	// DpopKeyStore is where the key of a bound login is kept: DPOP_KEY_STORE_KEYCHAIN or DPOP_KEY_STORE_FILE
 	DpopKeyStore string `json:"dpopKeyStore,omitempty"`
+	// DpopKeyId is what the key of a bound login is filed under when it is kept outside this file, e.g. the
+	// account of its keychain entry. Each login has its own
+	DpopKeyId string `json:"dpopKeyId,omitempty"`
 	// DpopKey is the private key of a bound login as PKCS #8 in PEM, when it is kept in this file
 	DpopKey string `json:"dpopKey,omitempty"`
 
@@ -452,6 +455,7 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	}
 	refreshed.TokenType = token.TokenType
 	refreshed.DpopKeyStore = token.DpopKeyStore
+	refreshed.DpopKeyId = token.DpopKeyId
 	refreshed.DpopKey = token.DpopKey
 	refreshed.dpop = token.dpop
 	if refreshed.RefreshToken == "" {
@@ -562,8 +566,11 @@ func writeToken(path string, token *AccessToken) error {
 	if err != nil {
 		return err
 	}
-	return util.WriteFileAtomic(path, data, 0600)
+	return writeFileAtomic(path, data, 0600)
 }
+
+// writeFileAtomic writes a token file, swapped in tests
+var writeFileAtomic = util.WriteFileAtomic
 
 // mgmtKey is the management endpoint's resource identifier the way XP builds it: the origin without a default
 // port, and the path without a trailing slash, empty for the root
@@ -592,6 +599,10 @@ func SaveAccessToken(target *remote.RemoteData, token *AccessToken) error {
 	if token.Resource == "" {
 		token.Resource = mgmtKey(&target.Url.URL)
 	}
+	// the key of the new login is kept first, under an id of its own, and the key of the login it replaces is
+	// forgotten last: whether the file is written or not, the login in it has its key
+	replaced := readTokenQuietly(path)
+	keptNow := false
 	if token.IsDpop() && token.DpopKeyStore == "" {
 		if token.dpop == nil {
 			return errors.New("the login is bound to a DPoP key that is not there to keep")
@@ -599,9 +610,19 @@ func SaveAccessToken(target *remote.RemoteData, token *AccessToken) error {
 		if err := storeDpopKey(path, token); err != nil {
 			return err
 		}
+		keptNow = true
 	}
-	forgetDpopKey(path, token)
-	return writeToken(path, token)
+	if err := writeToken(path, token); err != nil {
+		if keptNow {
+			forgetDpopKey(token)
+			token.DpopKeyStore, token.DpopKeyId, token.DpopKey = "", "", ""
+		}
+		return err
+	}
+	if replaced != nil && !sameDpopKey(replaced, token) {
+		forgetDpopKey(replaced)
+	}
+	return nil
 }
 
 // RemoveAccessToken returns false if there was no login for the target
@@ -610,13 +631,14 @@ func RemoveAccessToken(target *remote.RemoteData) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	forgetDpopKey(path, nil)
+	removed := readTokenQuietly(path)
 	if err := os.Remove(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
 	}
+	forgetDpopKey(removed)
 	return true, nil
 }
 
@@ -694,7 +716,7 @@ func readLoginKey(path string, token *AccessToken) bool {
 	if !token.IsDpop() || token.dpop != nil {
 		return true
 	}
-	key, err := loadDpopKey(path, token)
+	key, err := loadDpopKey(token)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "The DPoP key of the login to %s cannot be read: %v.\nRun 'enonic login --dpop' to log in again.\n",
 			token.Resource, err)
@@ -727,8 +749,9 @@ func renewLogin(c *cli.Context, path string, token *AccessToken) *AccessToken {
 	if errors.As(err, &rejected) {
 		fmt.Fprintf(os.Stderr, "Login to %s has expired (%v). Run 'enonic login' to log in again.\n", token.Resource, err)
 		if unchanged {
-			forgetDpopKey(path, nil)
-			os.Remove(path)
+			if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+				forgetDpopKey(current)
+			}
 		}
 		return nil
 	} else if err != nil {

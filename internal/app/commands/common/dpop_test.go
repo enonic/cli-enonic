@@ -716,6 +716,30 @@ func TestEveryRedirectHopGetsItsOwnProof(t *testing.T) {
 	}
 }
 
+// keychainIdOf is what the key of the target's login is filed under in the keychain, as its token file says
+func keychainIdOf(t *testing.T, target *remote.RemoteData) string {
+	t.Helper()
+	_, fields := tokenFileOf(t, target)
+	id, _ := fields["dpopKeyId"].(string)
+	return id
+}
+
+// inKeychain is the thumbprint of the key filed under the id in the keychain, or empty string if there is none
+func inKeychain(t *testing.T, id string) string {
+	t.Helper()
+	kept, err := keyring.Get("enonic-cli-dpop", id)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return ""
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ParseDpopKey(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key.Thumbprint()
+}
+
 func TestKeyIsKeptInTheKeychainOnMacOs(t *testing.T) {
 	setupTokenTest(t, true)
 	keychain(t)
@@ -731,9 +755,12 @@ func TestKeyIsKeptInTheKeychainOnMacOs(t *testing.T) {
 	if fields["tokenType"] != "DPoP" || fields["dpopKeyStore"] != "keychain" || fields["dpopKey"] != nil {
 		t.Fatalf("token file %v", fields)
 	}
-	kept, err := keyring.Get("enonic-cli-dpop", "prod")
-	if err != nil || !strings.Contains(kept, "BEGIN PRIVATE KEY") {
-		t.Fatalf("keychain holds %q, %v", kept, err)
+	id := keychainIdOf(t, target)
+	if !strings.HasPrefix(id, "prod.") || len(id) != len("prod.")+16 {
+		t.Fatalf("the key is filed under %q", id)
+	}
+	if inKeychain(t, id) != key.Thumbprint() {
+		t.Fatal("the keychain does not hold the key of the login")
 	}
 	if login := activeLogin(nil, target); login == nil || login.dpop.Thumbprint() != key.Thumbprint() {
 		t.Fatalf("the login came back without its key: %+v", login)
@@ -742,8 +769,104 @@ func TestKeyIsKeptInTheKeychainOnMacOs(t *testing.T) {
 	if removed, err := RemoveAccessToken(target); !removed || err != nil {
 		t.Fatalf("removed %v, %v", removed, err)
 	}
-	if _, err := keyring.Get("enonic-cli-dpop", "prod"); !errors.Is(err, keyring.ErrNotFound) {
-		t.Fatalf("the key outlived its login: %v", err)
+	if inKeychain(t, id) != "" {
+		t.Fatal("the key outlived its login")
+	}
+}
+
+func TestLoginsOfTheSameNameInDifferentHomesKeepTheirOwnKeys(t *testing.T) {
+	setupTokenTest(t, true)
+	keychain(t)
+	onOperatingSystem(t, "darwin")
+	xp := newDpopXp(t)
+	target := envTarget(t, "prod", "https://prod.example")
+	homeA, homeB := t.TempDir(), t.TempDir()
+	keyA, keyB := newTestKey(t), newTestKey(t)
+	keyOfLoginIn := func(home string) string {
+		t.Setenv("ENONIC_CLI_HOME_PATH", home)
+		login := activeLogin(nil, target)
+		if login == nil {
+			t.Fatalf("no login in %s", home)
+		}
+		return login.dpop.Thumbprint()
+	}
+
+	t.Setenv("ENONIC_CLI_HOME_PATH", homeA)
+	if err := SaveAccessToken(target, xp.boundLogin(keyA, "at")); err != nil {
+		t.Fatal(err)
+	}
+	idA := keychainIdOf(t, target)
+	t.Setenv("ENONIC_CLI_HOME_PATH", homeB)
+	if err := SaveAccessToken(target, xp.boundLogin(keyB, "at")); err != nil {
+		t.Fatal(err)
+	}
+	idB := keychainIdOf(t, target)
+
+	if idA == idB {
+		t.Fatalf("both logins file their key under %q", idA)
+	}
+	if keyOfLoginIn(homeA) != keyA.Thumbprint() || keyOfLoginIn(homeB) != keyB.Thumbprint() {
+		t.Fatal("a login came back with the key of the other")
+	}
+
+	t.Setenv("ENONIC_CLI_HOME_PATH", homeA)
+	if removed, err := RemoveAccessToken(target); !removed || err != nil {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	if inKeychain(t, idA) != "" {
+		t.Fatal("the key outlived its login")
+	}
+	if keyOfLoginIn(homeB) != keyB.Thumbprint() {
+		t.Fatal("removing one login took the key of the other")
+	}
+}
+
+func TestSaveThatFailsLeavesTheLoginInPlaceWithItsKey(t *testing.T) {
+	setupTokenTest(t, true)
+	keychain(t)
+	onOperatingSystem(t, "darwin")
+	xp := newDpopXp(t)
+	target := envTarget(t, "prod", "https://prod.example")
+	kept := newTestKey(t)
+	if err := SaveAccessToken(target, xp.boundLogin(kept, "at")); err != nil {
+		t.Fatal(err)
+	}
+	keptId := keychainIdOf(t, target)
+
+	// the token file cannot be written, e.g. on a full disk; what would have been written is looked at
+	var unwritten []string
+	write := writeFileAtomic
+	writeFileAtomic = func(_ string, data []byte, _ os.FileMode) error {
+		var fields map[string]interface{}
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := fields["dpopKeyId"].(string)
+		unwritten = append(unwritten, id)
+		return errors.New("no space left on device")
+	}
+	t.Cleanup(func() { writeFileAtomic = write })
+
+	// a login with a key of its own in the keychain, and a login without a key
+	if err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at2")); err == nil {
+		t.Fatal("a login that was not written was taken as saved")
+	}
+	if err := SaveAccessToken(target, validToken("bearer")); err == nil {
+		t.Fatal("a login that was not written was taken as saved")
+	}
+	writeFileAtomic = write
+
+	if len(unwritten) != 2 || unwritten[0] == "" || unwritten[0] == keptId {
+		t.Fatalf("the logins that were not written filed their keys under %q", unwritten)
+	}
+	if inKeychain(t, unwritten[0]) != "" {
+		t.Fatal("the key of a login that was not saved was left in the keychain")
+	}
+	if keychainIdOf(t, target) != keptId || inKeychain(t, keptId) != kept.Thumbprint() {
+		t.Fatal("the login in place lost its key")
+	}
+	if login := activeLogin(nil, target); login == nil || login.AccessToken != "at" || login.dpop.Thumbprint() != kept.Thumbprint() {
+		t.Fatalf("the login in place is not usable any more: %+v", login)
 	}
 }
 
@@ -814,8 +937,8 @@ func TestKeyStoreNamedInTheEnvironment(t *testing.T) {
 	if _, fields := tokenFileOf(t, target); fields["dpopKeyStore"] != "file" || fields["dpopKey"] == nil {
 		t.Fatalf("token file %v", fields)
 	}
-	if _, err := keyring.Get("enonic-cli-dpop", "prod"); !errors.Is(err, keyring.ErrNotFound) {
-		t.Fatalf("the key went to the keychain as well: %v", err)
+	if id := keychainIdOf(t, target); id != "" {
+		t.Fatalf("the key went to the keychain as well, under %q", id)
 	}
 
 	t.Setenv(DPOP_KEY_STORE_ENV_VAR, "vault")
@@ -833,37 +956,29 @@ func TestKeyInTheKeychainGoesWithTheLoginItBelongsTo(t *testing.T) {
 	onOperatingSystem(t, "darwin")
 	xp := newDpopXp(t)
 	target := envTarget(t, "prod", "https://prod.example")
-	inKeychain := func() string {
-		kept, err := keyring.Get("enonic-cli-dpop", "prod")
-		if errors.Is(err, keyring.ErrNotFound) {
-			return ""
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		key, err := ParseDpopKey(kept)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return key.Thumbprint()
-	}
 
-	// a login that takes the place of another has its own key there
+	// a login that takes the place of another has its own key there, and the key it replaces goes
 	first, second := newTestKey(t), newTestKey(t)
 	if err := SaveAccessToken(target, xp.boundLogin(first, "at")); err != nil {
 		t.Fatal(err)
 	}
+	firstId := keychainIdOf(t, target)
 	if err := SaveAccessToken(target, xp.boundLogin(second, "at")); err != nil {
 		t.Fatal(err)
 	}
-	if inKeychain() != second.Thumbprint() {
+	secondId := keychainIdOf(t, target)
+	if secondId == firstId || inKeychain(t, secondId) != second.Thumbprint() {
 		t.Fatal("the keychain does not hold the key of the login that is kept")
+	}
+	if inKeychain(t, firstId) != "" {
+		t.Fatal("the key outlived the login it was replaced by")
 	}
 
 	// a login without a key leaves none behind
 	if err := SaveAccessToken(target, validToken("bearer")); err != nil {
 		t.Fatal(err)
 	}
-	if inKeychain() != "" {
+	if inKeychain(t, secondId) != "" {
 		t.Fatal("the key outlived the login it was replaced by")
 	}
 
@@ -874,8 +989,9 @@ func TestKeyInTheKeychainGoesWithTheLoginItBelongsTo(t *testing.T) {
 	if err := SaveAccessToken(target, third); err != nil {
 		t.Fatal(err)
 	}
-	if got := getAccessToken(nil, target); got != "" || HasAccessToken(target) || inKeychain() != "" {
-		t.Fatalf("token %q, login kept: %v, key kept: %v", got, HasAccessToken(target), inKeychain() != "")
+	thirdId := keychainIdOf(t, target)
+	if got := getAccessToken(nil, target); got != "" || HasAccessToken(target) || inKeychain(t, thirdId) != "" {
+		t.Fatalf("token %q, login kept: %v, key kept: %v", got, HasAccessToken(target), inKeychain(t, thirdId) != "")
 	}
 }
 
@@ -888,7 +1004,7 @@ func TestLoginWhoseKeyIsGoneSaysSo(t *testing.T) {
 	if err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at")); err != nil {
 		t.Fatal(err)
 	}
-	if err := keyring.Delete("enonic-cli-dpop", "prod"); err != nil {
+	if err := keyring.Delete("enonic-cli-dpop", keychainIdOf(t, target)); err != nil {
 		t.Fatal(err)
 	}
 	exitCode := catchExit(t)
