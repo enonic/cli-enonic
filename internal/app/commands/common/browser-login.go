@@ -86,15 +86,13 @@ func StartBrowserLogin(endpoints *OAuthEndpoints) (*BrowserLogin, error) {
 	}
 	query := authorizationUrl.Query()
 	query.Set("response_type", "code")
-	query.Set("client_id", CLI_CLIENT_ID)
+	query.Set("client_id", endpoints.clientId())
 	query.Set("scope", endpoints.RequestedScope())
 	query.Set("redirect_uri", login.redirectUri)
 	query.Set("code_challenge", pkceChallenge(verifier))
 	query.Set("code_challenge_method", "S256")
 	query.Set("state", state)
-	if endpoints.Resource != "" {
-		query.Set("resource", endpoints.Resource)
-	}
+	setTarget(query, endpoints.Resource, endpoints.Audience)
 	authorizationUrl.RawQuery = query.Encode()
 	login.AuthorizationUrl = authorizationUrl.String()
 
@@ -193,13 +191,11 @@ func (l *BrowserLogin) Wait(client *http.Client) (*AccessToken, error) {
 	form := url.Values{
 		"grant_type":    {AUTHORIZATION_CODE_GRANT_TYPE},
 		"code":          {result.code},
-		"client_id":     {CLI_CLIENT_ID},
+		"client_id":     {l.endpoints.clientId()},
 		"redirect_uri":  {l.redirectUri},
 		"code_verifier": {l.verifier},
 	}
-	if l.endpoints.Resource != "" {
-		form.Set("resource", l.endpoints.Resource)
-	}
+	setTarget(form, l.endpoints.Resource, l.endpoints.Audience)
 	var res tokenResponse
 	if err := postForm(client, l.endpoints.Token, form, &res); err != nil {
 		return nil, err

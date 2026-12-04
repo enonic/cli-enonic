@@ -85,6 +85,8 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 		Token:               asm.TokenEndpoint,
 		Revocation:          revocation,
 		Resource:            mgmtKey(mgmtUrl),
+		ClientId:            cliClientId(),
+		Audience:            cliAudience(),
 	}, nil
 }
 

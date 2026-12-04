@@ -21,6 +21,34 @@ import (
 // XP registers the Enonic CLI under this client id with the system ID provider (XP 8.2+)
 const CLI_CLIENT_ID = "enonic-cli"
 
+// CLI_CLIENT_ID_ENV_VAR names another client id to log in with, for an authorization server where the CLI is
+// registered under an id of that server's choosing, such as Auth0
+const CLI_CLIENT_ID_ENV_VAR = "ENONIC_CLI_CLIENT_ID"
+
+// CLI_AUDIENCE_ENV_VAR names the API to ask a token for as `audience`, in place of the RFC 8707 `resource`, for an
+// authorization server that takes the one and not the other on some endpoint, such as Auth0's device code endpoint
+const CLI_AUDIENCE_ENV_VAR = "ENONIC_CLI_AUDIENCE"
+
+func cliAudience() string {
+	return strings.TrimSpace(os.Getenv(CLI_AUDIENCE_ENV_VAR))
+}
+
+// setTarget names what the token is for: the audience when there is one, the resource otherwise
+func setTarget(values url.Values, resource, audience string) {
+	if audience != "" {
+		values.Set("audience", audience)
+	} else if resource != "" {
+		values.Set("resource", resource)
+	}
+}
+
+func cliClientId() string {
+	if id := strings.TrimSpace(os.Getenv(CLI_CLIENT_ID_ENV_VAR)); id != "" {
+		return id
+	}
+	return CLI_CLIENT_ID
+}
+
 // CLI_SCOPE is the scope the CLI asks for when 'enonic login' names none: XP's scope for everything, which its
 // management APIs accept for every operation
 const CLI_SCOPE = "full"
@@ -43,6 +71,17 @@ type OAuthEndpoints struct {
 	Resource string
 	// Scope is the space separated scopes to ask for, CLI_SCOPE when empty
 	Scope string
+	// ClientId is the client id to log in with, CLI_CLIENT_ID when empty
+	ClientId string
+	// Audience is asked for in place of Resource when set
+	Audience string
+}
+
+func (e *OAuthEndpoints) clientId() string {
+	if e.ClientId != "" {
+		return e.ClientId
+	}
+	return CLI_CLIENT_ID
 }
 
 // Access token obtained through device login, kept per management endpoint
@@ -56,6 +95,18 @@ type AccessToken struct {
 	Scope string `json:"scope,omitempty"`
 	// RevocationEndpoint is where the login is ended, empty when the server named none at login
 	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
+	// ClientId is the client id the login was issued to, empty for one saved before it was kept
+	ClientId string `json:"clientId,omitempty"`
+	// Audience is the audience the login was asked for in place of the resource, empty when it was not
+	Audience string `json:"audience,omitempty"`
+}
+
+// clientId is the client id the login is refreshed and ended with: the one it was issued to
+func (t *AccessToken) clientId() string {
+	if t.ClientId != "" {
+		return t.ClientId
+	}
+	return CLI_CLIENT_ID
 }
 
 func (t *AccessToken) isExpired() bool {
@@ -158,10 +209,8 @@ func StartDeviceLogin(client *http.Client, endpoints *OAuthEndpoints) (*DeviceCo
 		oauthError
 		DeviceCode
 	}
-	form := url.Values{"client_id": {CLI_CLIENT_ID}, "scope": {endpoints.RequestedScope()}}
-	if endpoints.Resource != "" {
-		form.Set("resource", endpoints.Resource)
-	}
+	form := url.Values{"client_id": {endpoints.clientId()}, "scope": {endpoints.RequestedScope()}}
+	setTarget(form, endpoints.Resource, endpoints.Audience)
 	if err := postForm(client, endpoints.DeviceAuthorization, form, &res); err != nil {
 		return nil, err
 	}
@@ -184,11 +233,9 @@ func PollDeviceLogin(client *http.Client, endpoints *OAuthEndpoints, code *Devic
 	form := url.Values{
 		"grant_type":  {DEVICE_CODE_GRANT_TYPE},
 		"device_code": {code.DeviceCode},
-		"client_id":   {CLI_CLIENT_ID},
+		"client_id":   {endpoints.clientId()},
 	}
-	if endpoints.Resource != "" {
-		form.Set("resource", endpoints.Resource)
-	}
+	setTarget(form, endpoints.Resource, endpoints.Audience)
 	for time.Now().Before(deadline) {
 		time.Sleep(interval)
 
@@ -304,7 +351,7 @@ func RevokeLogin(client *http.Client, token *AccessToken, discovered *OAuthEndpo
 	// A redirect would replay the form, refresh token included, to a host that was never checked
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := direct.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {CLI_CLIENT_ID}})
+	res, err := direct.PostForm(endpoint, url.Values{"token": {token.RefreshToken}, "client_id": {token.clientId()}})
 	if err != nil {
 		return false
 	}
@@ -343,11 +390,9 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {token.RefreshToken},
-		"client_id":     {CLI_CLIENT_ID},
+		"client_id":     {token.clientId()},
 	}
-	if token.Resource != "" {
-		form.Set("resource", token.Resource)
-	}
+	setTarget(form, token.Resource, token.Audience)
 	var res tokenResponse
 	if err := postForm(client, token.TokenEndpoint, form, &res); err != nil {
 		return nil, err
@@ -355,8 +400,8 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	if res.Error != "" {
 		return nil, &loginRejectedError{res.asError()}
 	}
-	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource,
-		Revocation: token.RevocationEndpoint}, &res)
+	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource, Audience: token.Audience,
+		Revocation: token.RevocationEndpoint, ClientId: token.clientId()}, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -387,12 +432,14 @@ func newAccessToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken
 	return &AccessToken{
 		TokenEndpoint: endpoints.Token,
 		Resource:      endpoints.Resource,
+		Audience:      endpoints.Audience,
 		AccessToken:   res.AccessToken,
 		RefreshToken:  res.RefreshToken,
 		ExpiresAt:     time.Now().Add(time.Duration(res.ExpiresIn) * time.Second).Unix(),
 		Scope:         NormalizeScope(res.Scope),
 
 		RevocationEndpoint: endpoints.Revocation,
+		ClientId:           endpoints.clientId(),
 	}, nil
 }
 
