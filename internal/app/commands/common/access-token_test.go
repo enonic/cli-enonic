@@ -377,6 +377,7 @@ func TestRetryWithRefreshedTokenKeepsHeaders(t *testing.T) {
 	}
 }
 func TestClientIdFromEnvironment(t *testing.T) {
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, "")
 	server := discoveryServer(t, discoveryOptions{})
 	mgmtUrl, _ := url.Parse(server.URL)
 
