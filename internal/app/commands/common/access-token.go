@@ -71,6 +71,11 @@ type OAuthEndpoints struct {
 	Resource string
 	// Scope is the space separated scopes to ask for, CLI_SCOPE when empty
 	Scope string
+	// DpopAlgs are the algorithms the authorization server takes DPoP proofs in (RFC 9449), none if it does
+	// not offer DPoP
+	DpopAlgs []string
+	// Dpop is the key to bind the login to, nil for a login with a bearer token
+	Dpop *DpopKey
 	// ClientId is the client id to log in with, CLI_CLIENT_ID when empty
 	ClientId string
 	// Audience is asked for in place of Resource when set
@@ -84,7 +89,18 @@ func (e *OAuthEndpoints) clientId() string {
 	return CLI_CLIENT_ID
 }
 
-// Access token obtained through device login, kept per management endpoint
+// OffersDpop tells whether the authorization server takes the proofs the CLI signs
+func (e *OAuthEndpoints) OffersDpop() bool {
+	for _, alg := range e.DpopAlgs {
+		if alg == DPOP_ALG {
+			return true
+		}
+	}
+	return false
+}
+
+// Access token obtained through device login, kept per management endpoint. The key of a login bound to one
+// (RFC 9449) is kept in the keychain or in this file, see DPOP_KEY_STORE_ENV_VAR
 type AccessToken struct {
 	TokenEndpoint string `json:"tokenEndpoint"`
 	Resource      string `json:"resource,omitempty"`
@@ -99,6 +115,18 @@ type AccessToken struct {
 	ClientId string `json:"clientId,omitempty"`
 	// Audience is the audience the login was asked for in place of the resource, empty when it was not
 	Audience string `json:"audience,omitempty"`
+	// TokenType is DPOP_TOKEN_TYPE for a login bound to a key (RFC 9449), empty for a bearer token
+	TokenType string `json:"tokenType,omitempty"`
+	// DpopKeyStore is where the key of a bound login is kept: DPOP_KEY_STORE_KEYCHAIN or DPOP_KEY_STORE_FILE
+	DpopKeyStore string `json:"dpopKeyStore,omitempty"`
+	// DpopKeyId is what the key of a bound login is filed under when it is kept outside this file, e.g. the
+	// account of its keychain entry. Each login has its own
+	DpopKeyId string `json:"dpopKeyId,omitempty"`
+	// DpopKey is the private key of a bound login as PKCS #8 in PEM, when it is kept in this file
+	DpopKey string `json:"dpopKey,omitempty"`
+
+	// dpop is the key of a bound login once it is read from its store
+	dpop *DpopKey
 }
 
 // clientId is the client id the login is refreshed and ended with: the one it was issued to
@@ -107,6 +135,24 @@ func (t *AccessToken) clientId() string {
 		return t.ClientId
 	}
 	return CLI_CLIENT_ID
+}
+
+// IsDpop tells whether the login is bound to a key, so its tokens are sent with a proof signed by it
+func (t *AccessToken) IsDpop() bool {
+	return strings.EqualFold(t.TokenType, DPOP_TOKEN_TYPE)
+}
+
+// DpopKeyStoreLabel says where the key of a bound login is kept, for messages
+func (t *AccessToken) DpopKeyStoreLabel() string {
+	return dpopKeyStoreLabel(t.DpopKeyStore)
+}
+
+// authorization is the Authorization header value the access token is sent with
+func (t *AccessToken) authorization() string {
+	if t.IsDpop() {
+		return DPOP_TOKEN_TYPE + " " + t.AccessToken
+	}
+	return "Bearer " + t.AccessToken
 }
 
 func (t *AccessToken) isExpired() bool {
@@ -161,6 +207,7 @@ func (e *oauthError) asError() error {
 type tokenResponse struct {
 	oauthError
 	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
 	Scope        string `json:"scope"`
@@ -182,26 +229,49 @@ func OAuthClient(c *cli.Context) *http.Client {
 // postForm decodes a JSON response into target. A response other than 2xx is an error unless it
 // carries an OAuth error, which the caller handles
 func postForm(client *http.Client, endpoint string, form url.Values, target interface{}) error {
-	res, err := client.PostForm(endpoint, form)
-	if err != nil {
-		return err
+	return postSignedForm(client, endpoint, form, nil, target)
+}
+
+// postSignedForm is postForm with a DPoP proof signed by the key, if there is one. A proof the server refuses
+// is signed again, once, with the time the server's Date header tells
+func postSignedForm(client *http.Client, endpoint string, form url.Values, key *DpopKey, target interface{}) error {
+	if key != nil {
+		client = withDpopTransport(client)
 	}
-	defer res.Body.Close()
-	unexpected := fmt.Errorf("unexpected response from %s: %s", endpoint, res.Status)
-	if !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
-		return unexpected
-	}
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return err
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		var oauthErr oauthError
-		if json.Unmarshal(body, &oauthErr) != nil || oauthErr.Error == "" {
+	for corrected := false; ; corrected = true {
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if key != nil {
+			req = withDpopKey(req, key)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		unexpected := fmt.Errorf("unexpected response from %s: %s", endpoint, res.Status)
+		if !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+			res.Body.Close()
 			return unexpected
 		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		if res.StatusCode < 200 || res.StatusCode > 299 {
+			var oauthErr oauthError
+			if json.Unmarshal(body, &oauthErr) != nil || oauthErr.Error == "" {
+				return unexpected
+			}
+			if key != nil && !corrected && oauthErr.Error == invalidDpopProof && correctDpopClock(res) {
+				continue
+			}
+		}
+		return json.NewDecoder(bytes.NewReader(body)).Decode(target)
 	}
-	return json.NewDecoder(bytes.NewReader(body)).Decode(target)
 }
 
 func StartDeviceLogin(client *http.Client, endpoints *OAuthEndpoints) (*DeviceCode, error) {
@@ -240,12 +310,12 @@ func PollDeviceLogin(client *http.Client, endpoints *OAuthEndpoints, code *Devic
 		time.Sleep(interval)
 
 		var res tokenResponse
-		if err := postForm(client, endpoints.Token, form, &res); err != nil {
+		if err := postSignedForm(client, endpoints.Token, form, endpoints.Dpop, &res); err != nil {
 			return nil, err
 		}
 		switch res.Error {
 		case "":
-			return newLoginToken(endpoints, &res)
+			return completeLogin(client, endpoints, &res)
 		case "authorization_pending":
 		case "slow_down":
 			interval += defaultPollInterval
@@ -270,15 +340,18 @@ func (e *loginRejectedError) Unwrap() error {
 	return e.err
 }
 
-// MissingScope is the scope a refused request needs, from the Bearer challenge of the response (RFC 6750 section
-// 3.1: error="insufficient_scope" with the scope to ask for), or empty string when the response does not say
+// MissingScope is the scope a refused request needs, from the Bearer or DPoP challenge of the response (RFC 6750
+// section 3.1: error="insufficient_scope" with the scope to ask for), or empty string when the response does not
+// say
 func MissingScope(res *http.Response) string {
 	if res.StatusCode != http.StatusForbidden {
 		return ""
 	}
-	for _, header := range res.Header.Values("WWW-Authenticate") {
-		if params, ok := bearerChallengeParams(header); ok && params["error"] == "insufficient_scope" {
-			return plainScopes(params["scope"])
+	for _, scheme := range []string{"Bearer", DPOP_TOKEN_TYPE} {
+		for _, header := range res.Header.Values("WWW-Authenticate") {
+			if params, ok := challengeParams(header, scheme); ok && params["error"] == "insufficient_scope" {
+				return plainScopes(params["scope"])
+			}
 		}
 	}
 	return ""
@@ -301,7 +374,8 @@ func plainScopes(scopes ...string) string {
 
 // loginWithScopeHint is the command that adds the missing scopes to the target's login. A login whose scopes are
 // not known cannot be added to, so the command then names the missing scopes as all it asks for. It names the
-// environment chosen with --env, which the next command would not know of
+// environment chosen with --env, which the next command would not know of, and --dpop for a login that is bound
+// to a key
 func loginWithScopeHint(target *remote.RemoteData, held, missing string) string {
 	env := ""
 	if target != nil && target.Source == remote.SOURCE_FLAG && remote.ValidEnvName(target.Name) {
@@ -311,7 +385,14 @@ func loginWithScopeHint(target *remote.RemoteData, held, missing string) string 
 	if strings.TrimSpace(held) == "" {
 		option = "--scope"
 	}
-	return fmt.Sprintf("enonic login%s %s \"%s\"", env, option, plainScopes(missing))
+	// a login bound to a key is replaced by one that is bound too
+	dpop := ""
+	if target != nil && target.Url != nil {
+		if _, token := storedToken(target); token != nil && token.IsDpop() {
+			dpop = " --dpop"
+		}
+	}
+	return fmt.Sprintf("enonic login%s%s %s \"%s\"", env, dpop, option, plainScopes(missing))
 }
 
 // ScopeWithAdded is the scopes the target's login holds followed by the added ones, for a login that widens it
@@ -383,9 +464,14 @@ func mayRevokeAt(endpoint, tokenEndpoint string) bool {
 // exit ends the command, swapped in tests
 var exit = os.Exit
 
+// refreshAccessToken gets a new access token for the login. A bound login needs its key read: the refresh is
+// only taken with a proof signed by it
 func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, error) {
 	if token.RefreshToken == "" {
 		return nil, &loginRejectedError{errors.New("access token expired")}
+	}
+	if token.IsDpop() && token.dpop == nil {
+		return nil, errors.New("the DPoP key of the login is not read")
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -394,17 +480,29 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 	}
 	setTarget(form, token.Resource, token.Audience)
 	var res tokenResponse
-	if err := postForm(client, token.TokenEndpoint, form, &res); err != nil {
+	if err := postSignedForm(client, token.TokenEndpoint, form, token.dpop, &res); err != nil {
 		return nil, err
+	}
+	if res.Error == invalidDpopProof {
+		// the proof was refused, e.g. for its time, not the login
+		return nil, res.asError()
 	}
 	if res.Error != "" {
 		return nil, &loginRejectedError{res.asError()}
+	}
+	if token.IsDpop() && !strings.EqualFold(res.TokenType, DPOP_TOKEN_TYPE) {
+		return nil, fmt.Errorf("the server answered with a token of type '%s' for a login bound to a DPoP key", res.TokenType)
 	}
 	refreshed, err := newAccessToken(&OAuthEndpoints{Token: token.TokenEndpoint, Resource: token.Resource, Audience: token.Audience,
 		Revocation: token.RevocationEndpoint, ClientId: token.clientId()}, &res)
 	if err != nil {
 		return nil, err
 	}
+	refreshed.TokenType = token.TokenType
+	refreshed.DpopKeyStore = token.DpopKeyStore
+	refreshed.DpopKeyId = token.DpopKeyId
+	refreshed.DpopKey = token.DpopKey
+	refreshed.dpop = token.dpop
 	if refreshed.RefreshToken == "" {
 		// the refresh token is returned unchanged for a while after it was issued
 		refreshed.RefreshToken = token.RefreshToken
@@ -419,8 +517,32 @@ func refreshAccessToken(client *http.Client, token *AccessToken) (*AccessToken, 
 // section 5.1)
 func newLoginToken(endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
 	token, err := newAccessToken(endpoints, res)
-	if err == nil && token.Scope == "" {
+	if err != nil {
+		return nil, err
+	}
+	if token.Scope == "" {
 		token.Scope = NormalizeScope(endpoints.RequestedScope())
+	}
+	if endpoints.Dpop != nil {
+		if !strings.EqualFold(res.TokenType, DPOP_TOKEN_TYPE) {
+			return nil, fmt.Errorf("%w: it answered with a token of type '%s'", ErrLoginNotBound, res.TokenType)
+		}
+		token.TokenType = DPOP_TOKEN_TYPE
+		token.dpop = endpoints.Dpop
+	}
+	return token, nil
+}
+
+// ErrLoginNotBound is a login asked for with a DPoP key that the server answered without binding it to the key
+var ErrLoginNotBound = errors.New("the authorization server did not bind the login to the DPoP key")
+
+// completeLogin is the token of a new login from the token endpoint's answer. A login that was to be bound to a
+// key and is not, is not kept: it is ended at the server, as far as the server takes that
+func completeLogin(client *http.Client, endpoints *OAuthEndpoints, res *tokenResponse) (*AccessToken, error) {
+	token, err := newLoginToken(endpoints, res)
+	if errors.Is(err, ErrLoginNotBound) {
+		RevokeLogin(client, &AccessToken{TokenEndpoint: endpoints.Token, RefreshToken: res.RefreshToken,
+			RevocationEndpoint: endpoints.Revocation, ClientId: endpoints.clientId()}, nil)
 	}
 	return token, err
 }
@@ -473,13 +595,29 @@ func readToken(path string) *AccessToken {
 	return &token
 }
 
+// readTokenQuietly is readToken without a word about a file that cannot be read
+func readTokenQuietly(path string) *AccessToken {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var token AccessToken
+	if json.Unmarshal(data, &token) != nil {
+		return nil
+	}
+	return &token
+}
+
 func writeToken(path string, token *AccessToken) error {
 	data, err := json.MarshalIndent(token, "", "  ")
 	if err != nil {
 		return err
 	}
-	return util.WriteFileAtomic(path, data, 0600)
+	return writeFileAtomic(path, data, 0600)
 }
+
+// writeFileAtomic writes a token file, swapped in tests
+var writeFileAtomic = util.WriteFileAtomic
 
 // mgmtKey is the management endpoint's resource identifier the way XP builds it: the origin without a default
 // port, and the path without a trailing slash, empty for the root
@@ -508,7 +646,34 @@ func SaveAccessToken(target *remote.RemoteData, token *AccessToken) error {
 	if token.Resource == "" {
 		token.Resource = mgmtKey(&target.Url.URL)
 	}
-	return writeToken(path, token)
+	// the key of the new login is kept first, under an id of its own, and the key of the login it replaces is
+	// forgotten last: whether the file is written or not, the login in it has its key
+	keptNow := false
+	if token.IsDpop() && token.DpopKeyStore == "" {
+		if token.dpop == nil {
+			return errors.New("the login is bound to a DPoP key that is not there to keep")
+		}
+		if err := storeDpopKey(path, token); err != nil {
+			return err
+		}
+		keptNow = true
+	}
+	var replaced *AccessToken
+	err = withTokenLock(path, func() error {
+		replaced = readTokenQuietly(path)
+		return writeToken(path, token)
+	})
+	if err != nil {
+		if keptNow {
+			forgetDpopKey(token)
+			token.DpopKeyStore, token.DpopKeyId, token.DpopKey = "", "", ""
+		}
+		return err
+	}
+	if replaced != nil && !sameDpopKey(replaced, token) {
+		forgetDpopKey(replaced)
+	}
+	return nil
 }
 
 // RemoveAccessToken returns false if there was no login for the target
@@ -517,12 +682,18 @@ func RemoveAccessToken(target *remote.RemoteData) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := os.Remove(path); err != nil {
+	var removed *AccessToken
+	err = withTokenLock(path, func() error {
+		removed = readTokenQuietly(path)
+		return os.Remove(path)
+	})
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
 	}
+	forgetDpopKey(removed)
 	return true, nil
 }
 
@@ -549,58 +720,121 @@ func storedToken(target *remote.RemoteData) (string, *AccessToken) {
 // getAccessToken returns a valid access token for the target, refreshing it if needed, or empty string if
 // there is no login or beta is off
 func getAccessToken(c *cli.Context, target *remote.RemoteData) string {
+	if login := activeLogin(c, target); login != nil {
+		return login.AccessToken
+	}
+	return ""
+}
+
+// activeLogin is the login of the target with a valid access token, refreshed if needed, and with its key if
+// it is bound to one, or nil if there is no login or beta is off
+func activeLogin(c *cli.Context, target *remote.RemoteData) *AccessToken {
 	if !util.IsBeta() {
-		return ""
+		return nil
 	}
 	path, token := storedToken(target)
-	if token == nil {
-		return ""
+	if token == nil || !readLoginKey(path, token) {
+		return nil
 	}
 	if token.isExpired() {
-		return renewAccessToken(c, path, token)
+		return renewLogin(c, path, token)
 	}
-	return token.AccessToken
+	return token
 }
 
 // forceRefreshAccessToken refreshes the access token even if it has not expired, for one that was refused,
 // e.g. because XP restarted with a new in-memory signing key. Returns empty string if there is no login or
 // the refresh fails
 func forceRefreshAccessToken(c *cli.Context, target *remote.RemoteData) string {
+	if login := forceRefreshLogin(c, target); login != nil {
+		return login.AccessToken
+	}
+	return ""
+}
+
+// forceRefreshLogin is forceRefreshAccessToken that gives the whole login, nil if there is none or the refresh
+// fails
+func forceRefreshLogin(c *cli.Context, target *remote.RemoteData) *AccessToken {
 	if !util.IsBeta() {
-		return ""
+		return nil
 	}
 	path, token := storedToken(target)
 	if token == nil {
-		return ""
+		return nil
 	}
-	return renewAccessToken(c, path, token)
+	return renewLogin(c, path, token)
+}
+
+// readLoginKey reads the key of a login bound to one from its store. Without the key the login is of no use,
+// and only logging in again helps: the command ends saying so
+func readLoginKey(path string, token *AccessToken) bool {
+	if !token.IsDpop() || token.dpop != nil {
+		return true
+	}
+	key, err := loadDpopKey(token)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "The DPoP key of the login to %s cannot be read: %v.\nRun 'enonic login --dpop' to log in again.\n",
+			token.Resource, err)
+		exit(1)
+		return false
+	}
+	token.dpop = key
+	return true
 }
 
 // renewAccessToken refreshes the token and stores the result. The file is read again before writing, so a
 // login removed or replaced meanwhile by another command is kept
 func renewAccessToken(c *cli.Context, path string, token *AccessToken) string {
+	if login := renewLogin(c, path, token); login != nil {
+		return login.AccessToken
+	}
+	return ""
+}
+
+// renewLogin is renewAccessToken that gives the whole login, nil if the refresh fails
+func renewLogin(c *cli.Context, path string, token *AccessToken) *AccessToken {
+	if !readLoginKey(path, token) {
+		return nil
+	}
 	refreshed, err := refreshAccessToken(OAuthClient(c), token)
 
-	current := readToken(path)
-	unchanged := current != nil && current.RefreshToken == token.RefreshToken
+	// whether the file still holds the login that was refreshed is looked at, and acted on, under the file's
+	// lock: a login made meanwhile by another command is kept
+	unchanged := func() *AccessToken {
+		if current := readToken(path); current != nil && current.RefreshToken == token.RefreshToken {
+			return current
+		}
+		return nil
+	}
 	var rejected *loginRejectedError
 	if errors.As(err, &rejected) {
 		fmt.Fprintf(os.Stderr, "Login to %s has expired (%v). Run 'enonic login' to log in again.\n", token.Resource, err)
-		if unchanged {
-			os.Remove(path)
-		}
-		return ""
+		var removed *AccessToken
+		withTokenLock(path, func() error {
+			if current := unchanged(); current != nil {
+				if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+					removed = current
+				}
+			}
+			return nil
+		})
+		forgetDpopKey(removed)
+		return nil
 	} else if err != nil {
 		// the login may still be good once the authorization server is reachable, so keep it, and don't fall
 		// back to password authentication
 		fmt.Fprintf(os.Stderr, "Could not refresh the login to %s: %v\n", token.Resource, err)
 		exit(1)
-		return ""
+		return nil
 	}
-	if unchanged {
-		if err := writeToken(path, refreshed); err != nil {
-			fmt.Fprintf(os.Stderr, "Could not save refreshed access token: %v\n", err)
+	err = withTokenLock(path, func() error {
+		if unchanged() != nil {
+			return writeToken(path, refreshed)
 		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not save refreshed access token: %v\n", err)
 	}
-	return refreshed.AccessToken
+	return refreshed
 }

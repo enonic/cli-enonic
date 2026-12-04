@@ -197,13 +197,13 @@ func (l *BrowserLogin) Wait(client *http.Client) (*AccessToken, error) {
 	}
 	setTarget(form, l.endpoints.Resource, l.endpoints.Audience)
 	var res tokenResponse
-	if err := postForm(client, l.endpoints.Token, form, &res); err != nil {
+	if err := postSignedForm(client, l.endpoints.Token, form, l.endpoints.Dpop, &res); err != nil {
 		return nil, err
 	}
 	if res.Error != "" {
 		return nil, res.asError()
 	}
-	return newLoginToken(l.endpoints, &res)
+	return completeLogin(client, l.endpoints, &res)
 }
 
 // Close stops listening for the browser

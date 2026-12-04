@@ -345,8 +345,8 @@ func CreateRequest(c *cli.Context, method, url string, body io.Reader) *http.Req
 			req := doCreateRequestBearerAuthRequest(method, url, token, body)
 			return req.WithContext(context.WithValue(req.Context(), envTokenKey{}, true))
 		}
-		if accessToken := getAccessToken(c, remote.GetActiveRemote()); accessToken != "" {
-			return doCreateRequestBearerAuthRequest(method, url, accessToken, body)
+		if login := activeLogin(c, remote.GetActiveRemote()); login != nil {
+			return doCreateLoginRequest(method, url, login, body)
 		}
 	}
 
@@ -521,6 +521,23 @@ func doCreateRequestBearerAuthRequest(method, url, jwtToken string, body io.Read
 	return req
 }
 
+// doCreateLoginRequest is a request with the access token of the login. A login bound to a key (RFC 9449) sends
+// it as a DPoP token, and the request carries the key to sign its proof with when it is sent
+func doCreateLoginRequest(method, url string, login *AccessToken, body io.Reader) *http.Request {
+	req := doCreateSimpleRequest(method, url, body)
+	req.Header.Set("Content-Type", "application/json")
+	return authorizedWith(req, login)
+}
+
+// authorizedWith is the request with the access token of the login in place of the one it had
+func authorizedWith(req *http.Request, login *AccessToken) *http.Request {
+	req.Header.Set("Authorization", login.authorization())
+	if login.IsDpop() {
+		return withDpopKey(req, login.dpop)
+	}
+	return req
+}
+
 func doCreateBasicAuthRequest(method, reqUrl, user, pass string, body io.Reader, force bool) *http.Request {
 	req := doCreateSimpleRequest(method, reqUrl, body)
 
@@ -568,6 +585,9 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 	if transport := newHttpTransport(c); transport != nil {
 		client.Transport = transport
 	}
+	if dpopKeyOf(req) != nil {
+		client = withDpopTransport(client)
+	}
 
 	if message != "" {
 		StartSpinner(message)
@@ -607,16 +627,32 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 			res.Body.Close()
 			exit(1)
 			return res, errors.New("token refused")
-		} else if isCredFileAbsent && strings.HasPrefix(res.Request.Header.Get("Authorization"), "Bearer ") {
-			if res.StatusCode == http.StatusUnauthorized && res.Request.Context().Value(tokenRefreshedKey{}) == nil {
+		} else if isCredFileAbsent && isLoginAuthorization(res.Request.Header.Get("Authorization")) {
+			if description, refused := dpopProofRefused(res); refused {
+				// the proof was refused, not the token: the login stays, and refreshing it would not help
+				if req.Context().Value(dpopClockCorrectedContext{}) == nil && correctDpopClock(res) {
+					res.Body.Close()
+					// a proof is good for about a minute around the server's time: sign once more by its clock
+					newReq := req.Clone(context.WithValue(req.Context(), dpopClockCorrectedContext{}, true))
+					newReq.Body = bodyCopy
+					return SendRequestCustom(c, newReq, message, timeoutMin)
+				}
+				if description == "" {
+					description = "no reason given"
+				}
+				fmt.Fprintf(os.Stderr, "The server refused the DPoP proof of the request: %s.\n"+
+					"If it stays that way, run 'enonic login --dpop' to log in again.\n", description)
+				res.Body.Close()
+				exit(1)
+				return res, errors.New("DPoP proof refused")
+			} else if res.StatusCode == http.StatusUnauthorized && res.Request.Context().Value(tokenRefreshedKey{}) == nil {
 				// a refused token may still have a good refresh token, e.g. after XP restarted; try once
-				if accessToken := forceRefreshAccessToken(c, remote.GetActiveRemote()); accessToken != "" {
+				if login := forceRefreshLogin(c, remote.GetActiveRemote()); login != nil {
 					res.Body.Close()
 					// keep every header, e.g. Accept: text/event-stream, and only replace the token
 					newReq := req.Clone(context.WithValue(req.Context(), tokenRefreshedKey{}, true))
 					newReq.Body = bodyCopy
-					newReq.Header.Set("Authorization", "Bearer "+accessToken)
-					return SendRequestCustom(c, newReq, message, timeoutMin)
+					return SendRequestCustom(c, authorizedWith(newReq, login), message, timeoutMin)
 				}
 				os.Exit(1)
 			} else if res.StatusCode == http.StatusUnauthorized {

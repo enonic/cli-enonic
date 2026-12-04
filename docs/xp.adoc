@@ -38,9 +38,64 @@ Use the following environment variables in your terminal to simplify the communi
 
 |`ENONIC_CLI_CLIENT_CERT`
 |Path to the client certificate file to use for authentication with the remote server. Requires `--client-key` to be specified as well when establishing a mutual TLS (mTLS) session.
+
+|`ENONIC_CLI_DPOP_KEY_STORE`
+|Where `enonic login --dpop` keeps the key of the login: `keychain` or `file`. Default is the macOS Keychain on macOS and the login's file elsewhere. See <<Login bound to a key (DPoP)>>.
 |===
 
 NOTE: Credentials passed via command line overrides the environment variables.
+
+
+== Login
+
+NOTE: `enonic login` is a beta feature for XP 8.2 and later. Set `ENONIC_CLI_BETA=true` to use it.
+
+Instead of a user name and password, the CLI can log in to the management endpoint in a browser and keep an access token for it:
+
+----
+$ enonic login [--browser] [--dpop] [--scope <scopes>] [<environment name> | <management url>]
+$ enonic logout
+----
+
+The login is kept in its own file under `tokens/` in the CLI's home (`.enonic`), and `enonic logout` ends and forgets it.
+
+=== Login bound to a key (DPoP)
+
+With `--dpop` the login is bound to a private key the CLI makes for it (https://www.rfc-editor.org/rfc/rfc9449[DPoP, RFC 9449]):
+
+----
+$ enonic login --dpop
+----
+
+Every request is then signed with the key, which never leaves the machine. An access token or a refresh token that leaks, from a log or on the network, is of no use to anyone without the key. The XP instance has to offer DPoP; `enonic login --dpop` says so when it does not. Each login gets its own key, and the key goes when the login goes: on `enonic logout`, when logging in again, and when the server no longer takes the login.
+
+Where the key is kept:
+
+[cols="1,3", options="header"]
+|===
+|Where
+|When
+
+|macOS Keychain
+|The default on macOS. The key is a generic password of the service `enonic-cli-dpop`, under an account of its own for each login: the name of the login's file and random characters, which the login's file names. If the Keychain cannot be written, the CLI says so and keeps the key in the login's file.
+
+|The login's file
+|The default everywhere else, e.g. on Linux and in a container. The key is stored beside the refresh token in the login's file under `tokens/`, which only the user can read. Here the key protects a token that leaks on its way or from a log, not one read from this file.
+|===
+
+`ENONIC_CLI_DPOP_KEY_STORE` chooses the place: `file` for the login's file, `keychain` for the credential store of the operating system (the macOS Keychain, the Windows Credential Manager, the Secret Service on Linux). A `keychain` that was asked for and cannot be used is reported before the login starts.
+
+==== In a container
+
+A container has no keychain, so the key is kept in the login's file. Both go with the container unless the CLI's home is kept: mount a volume at `.enonic/tokens` (or set `ENONIC_CLI_HOME_PATH` to a mounted directory) to keep a login across containers.
+
+----
+$ docker run -it -e ENONIC_CLI_BETA=true -v enonic-tokens:/root/.enonic/tokens <image> enonic login --dpop https://xp.example.com:4848
+----
+
+A token file copied to another machine without its key, e.g. one whose key is in a keychain, is of no use there: log in again with `enonic login --dpop`.
+
+A proof is good for about a minute around the server's time. When the clock of the machine or the container is further off, the CLI signs once more by the time the server tells.
 
 
 

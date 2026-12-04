@@ -352,6 +352,10 @@ type fakeXp struct {
 	revoked          []url.Values
 	revocationStatus int
 	noRevocation     bool
+	// the algorithms DPoP proofs are taken in, none for a server without DPoP
+	dpopAlgs []string
+	// the DPoP header of each token request
+	proofs []string
 }
 
 func newFakeXp(t *testing.T) *fakeXp {
@@ -374,6 +378,9 @@ func newFakeXp(t *testing.T) *fakeXp {
 			if !xp.noRevocation {
 				metadata["revocation_endpoint"] = base + "/revoke"
 			}
+			if xp.dpopAlgs != nil {
+				metadata["dpop_signing_alg_values_supported"] = xp.dpopAlgs
+			}
 			json.NewEncoder(w).Encode(metadata)
 		case "/device/code":
 			r.ParseForm()
@@ -382,8 +389,14 @@ func newFakeXp(t *testing.T) *fakeXp {
 				"verification_uri": base + "/device", "expires_in": 60, "interval": 1})
 		case "/token":
 			xp.logins++
+			xp.proofs = append(xp.proofs, r.Header.Get("DPoP"))
+			// a login asked for with a proof is bound to its key
+			tokenType := "Bearer"
+			if r.Header.Get("DPoP") != "" && xp.dpopAlgs != nil {
+				tokenType = "DPoP"
+			}
 			json.NewEncoder(w).Encode(map[string]interface{}{"access_token": fmt.Sprintf("at%d", xp.logins),
-				"refresh_token": fmt.Sprintf("rt%d", xp.logins), "expires_in": 3600})
+				"token_type": tokenType, "refresh_token": fmt.Sprintf("rt%d", xp.logins), "expires_in": 3600})
 		case "/revoke":
 			r.ParseForm()
 			if r.URL.RawQuery != "" {

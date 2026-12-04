@@ -24,9 +24,16 @@ require (
 	gopkg.in/src-d/go-git.v4 v4.13.1
 )
 
-require github.com/golang-jwt/jwt/v5 v5.3.1
+require (
+	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/zalando/go-keyring v0.2.8
+)
 
-require golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
+require (
+	github.com/danieljoos/wincred v1.2.3 // indirect
+	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
+)
 
 require (
 	github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e // indirect
