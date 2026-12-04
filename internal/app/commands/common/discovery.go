@@ -88,6 +88,8 @@ func DiscoverIssuerEndpoints(client *http.Client, issuer string, mgmtUrl *url.UR
 		Revocation:          revocation,
 		Resource:            mgmtKey(mgmtUrl),
 		DpopAlgs:            asm.DpopSigningAlgValuesSupported,
+		ClientId:            cliClientId(),
+		Audience:            cliAudience(),
 	}, nil
 }
 

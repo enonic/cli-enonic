@@ -147,6 +147,9 @@ type dpopXp struct {
 	resourceProofs []*seenProof
 	revoked        []string
 	bodies         []string
+	// the form of each token request and of each revocation
+	tokenForms      []url.Values
+	revocationForms []url.Values
 }
 
 func newDpopXp(t *testing.T) *dpopXp {
@@ -230,6 +233,7 @@ func (xp *dpopXp) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/token":
 		r.ParseForm()
+		xp.tokenForms = append(xp.tokenForms, r.PostForm)
 		proof, err := xp.takeProof(r, "")
 		if err != nil {
 			answer(400, map[string]string{"error": "invalid_dpop_proof", "error_description": err.Error()})
@@ -261,6 +265,7 @@ func (xp *dpopXp) handle(w http.ResponseWriter, r *http.Request) {
 	case "/revoke":
 		r.ParseForm()
 		xp.revoked = append(xp.revoked, r.PostForm.Get("token"))
+		xp.revocationForms = append(xp.revocationForms, r.PostForm)
 		answer(200, nil)
 	case "/moved":
 		w.Header().Set("Location", "/landed")
@@ -520,7 +525,8 @@ func TestBrowserLoginBoundToAKey(t *testing.T) {
 func TestLoginTheServerDidNotBindIsNotKept(t *testing.T) {
 	xp := newDpopXp(t)
 	xp.tokenType = "Bearer"
-	endpoints := &OAuthEndpoints{Token: xp.server.URL + "/token", Revocation: xp.server.URL + "/revoke", Dpop: newTestKey(t)}
+	endpoints := &OAuthEndpoints{Token: xp.server.URL + "/token", Revocation: xp.server.URL + "/revoke", Dpop: newTestKey(t),
+		ClientId: "registered-elsewhere"}
 
 	token, err := PollDeviceLogin(http.DefaultClient, endpoints, &DeviceCode{DeviceCode: "dc", ExpiresIn: 60})
 	if token != nil || !errors.Is(err, ErrLoginNotBound) {
@@ -528,6 +534,57 @@ func TestLoginTheServerDidNotBindIsNotKept(t *testing.T) {
 	}
 	if strings.Join(xp.revoked, ",") != "rt1" {
 		t.Fatalf("the login was not ended at the server: %v", xp.revoked)
+	}
+	if got := xp.revocationForms[0].Get("client_id"); got != "registered-elsewhere" {
+		t.Fatalf("the login was ended as client %q, not the one it was issued to", got)
+	}
+}
+
+// A login bound to a key and made with a client id and an audience of the authorization server's choosing keeps
+// all three: it is refreshed and ended as that client, for that audience, with a proof by its key
+func TestBoundLoginKeepsItsClientIdAndAudience(t *testing.T) {
+	setupTokenTest(t, true)
+	onOperatingSystem(t, "linux")
+	xp := newDpopXp(t)
+	target := envTarget(t, "prod", "https://prod.example")
+	key := newTestKey(t)
+	endpoints := &OAuthEndpoints{Token: xp.server.URL + "/token", Revocation: xp.server.URL + "/revoke", Dpop: key,
+		Resource: "https://prod.example", ClientId: "registered-elsewhere", Audience: "https://api.example"}
+
+	login, err := PollDeviceLogin(http.DefaultClient, endpoints, &DeviceCode{DeviceCode: "dc", ExpiresIn: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !login.IsDpop() || login.ClientId != "registered-elsewhere" || login.Audience != "https://api.example" {
+		t.Fatalf("unexpected login %+v", login)
+	}
+	login.ExpiresAt = 0
+	if err := SaveAccessToken(target, login); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := getAccessToken(nil, target); got != "at2" {
+		t.Fatalf("the login was not refreshed: %q", got)
+	}
+	for i, form := range xp.tokenForms {
+		if form.Get("client_id") != "registered-elsewhere" || form.Get("audience") != "https://api.example" || form.Get("resource") != "" {
+			t.Fatalf("token request %d was made as %v", i, form)
+		}
+	}
+	if len(xp.tokenForms) != 2 || len(xp.tokenProofs) != 2 || xp.tokenProofs[1].Jkt != key.Thumbprint() {
+		t.Fatalf("token requests %v, proofs %+v", xp.tokenForms, xp.tokenProofs)
+	}
+	_, fields := tokenFileOf(t, target)
+	if fields["tokenType"] != "DPoP" || fields["clientId"] != "registered-elsewhere" || fields["audience"] != "https://api.example" ||
+		fields["dpopKey"] == nil {
+		t.Fatalf("the refreshed login lost part of what it was made with: %v", fields)
+	}
+
+	if !RevokeLogin(http.DefaultClient, StoredAccessToken(target), nil) {
+		t.Fatal("the login was not ended")
+	}
+	if got := xp.revocationForms[0].Get("client_id"); got != "registered-elsewhere" {
+		t.Fatalf("the login was ended as client %q", got)
 	}
 }
 

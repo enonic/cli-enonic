@@ -376,3 +376,111 @@ func TestRetryWithRefreshedTokenKeepsHeaders(t *testing.T) {
 		t.Fatalf("requests:\n%s", strings.Join(seen, "\n"))
 	}
 }
+func TestClientIdFromEnvironment(t *testing.T) {
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, "")
+	server := discoveryServer(t, discoveryOptions{})
+	mgmtUrl, _ := url.Parse(server.URL)
+
+	endpoints, err := DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoints.ClientId != CLI_CLIENT_ID {
+		t.Fatalf("expected XP's client id by default, got %q", endpoints.ClientId)
+	}
+
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, " auth0-client ")
+	endpoints, err = DiscoverEndpoints(http.DefaultClient, mgmtUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoints.ClientId != "auth0-client" {
+		t.Fatalf("expected the client id from %s, got %q", CLI_CLIENT_ID_ENV_VAR, endpoints.ClientId)
+	}
+}
+
+// A token is refreshed with the client id it was issued to, whatever the environment says by then
+func TestRefreshKeepsTheClientIdOfTheLogin(t *testing.T) {
+	var clientIds []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		clientIds = append(clientIds, r.Form.Get("client_id"))
+		switch r.Form.Get("grant_type") {
+		case DEVICE_CODE_GRANT_TYPE:
+			jsonResponse(w, 200, map[string]interface{}{"access_token": "at1", "refresh_token": "rt1", "expires_in": 0})
+		case "refresh_token":
+			jsonResponse(w, 200, map[string]interface{}{"access_token": "at2", "expires_in": 3600})
+		}
+	}))
+	defer server.Close()
+
+	endpoints := &OAuthEndpoints{Token: server.URL + "/token", ClientId: "auth0-client"}
+	token, err := PollDeviceLogin(http.DefaultClient, endpoints, &DeviceCode{DeviceCode: "dc", ExpiresIn: 10, Interval: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.ClientId != "auth0-client" {
+		t.Fatalf("expected the token to keep its client id, got %q", token.ClientId)
+	}
+
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, "another-client")
+	refreshed, err := refreshAccessToken(http.DefaultClient, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.ClientId != "auth0-client" || strings.Join(clientIds, ",") != "auth0-client,auth0-client" {
+		t.Fatalf("expected both requests with auth0-client, got %v and %q", clientIds, refreshed.ClientId)
+	}
+
+	saved := &AccessToken{TokenEndpoint: server.URL + "/token", RefreshToken: "rt1"}
+	clientIds = nil
+	if _, err := refreshAccessToken(http.DefaultClient, saved); err != nil {
+		t.Fatal(err)
+	}
+	if clientIds[0] != CLI_CLIENT_ID {
+		t.Fatalf("expected a token saved without a client id to refresh as %s, got %q", CLI_CLIENT_ID, clientIds[0])
+	}
+}
+
+// Auth0's device code endpoint refuses `resource`: with an audience, the token is asked for by it alone
+func TestAudienceReplacesTheResource(t *testing.T) {
+	var forms []url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		forms = append(forms, r.PostForm)
+		switch r.URL.Path {
+		case "/device/code":
+			jsonResponse(w, 200, map[string]interface{}{"device_code": "dc", "user_code": "BCDF-GHJK", "expires_in": 10})
+		default:
+			jsonResponse(w, 200, map[string]interface{}{"access_token": "at", "refresh_token": "rt", "expires_in": 0})
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv(CLI_AUDIENCE_ENV_VAR, " https://mgmt.example.com ")
+	endpoints := &OAuthEndpoints{DeviceAuthorization: server.URL + "/device/code", Token: server.URL + "/token",
+		Resource: "https://mgmt.example.com", Audience: cliAudience()}
+	code, err := StartDeviceLogin(http.DefaultClient, endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := PollDeviceLogin(http.DefaultClient, endpoints, &DeviceCode{DeviceCode: code.DeviceCode, ExpiresIn: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refreshAccessToken(http.DefaultClient, token); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(forms) != 3 {
+		t.Fatalf("expected device code, token and refresh requests, got %d", len(forms))
+	}
+	for i, form := range forms {
+		if form.Get("audience") != "https://mgmt.example.com" || form.Has("resource") {
+			t.Errorf("request %d: expected the audience alone, got %v", i, form)
+		}
+	}
+	if token.Resource != "https://mgmt.example.com" {
+		t.Errorf("the login still belongs to its management endpoint, got %q", token.Resource)
+	}
+}
