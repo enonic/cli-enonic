@@ -168,6 +168,13 @@ func (xp *dpopXp) bind(key *DpopKey, accessToken string) {
 	xp.boundJkt, xp.accessToken = key.Thumbprint(), accessToken
 }
 
+// issuedTokens is how many times the token endpoint has answered with tokens
+func (xp *dpopXp) issuedTokens() int {
+	xp.mu.Lock()
+	defer xp.mu.Unlock()
+	return xp.issued
+}
+
 func (xp *dpopXp) requests() string {
 	xp.mu.Lock()
 	defer xp.mu.Unlock()

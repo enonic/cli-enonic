@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/zalando/go-keyring"
@@ -46,14 +47,25 @@ func (keychainKeyStore) name() string {
 	return DPOP_KEY_STORE_KEYCHAIN
 }
 
-// dpopKeychainProbe is an account no login has: an id starts with the name of the login's token file
-const dpopKeychainProbe = ".probe"
+// dpopKeychainProbe is the account of the entry that is written to see that the keychain takes one. No login
+// has it: an id starts with the name of the login's token file. Each command has its own, so two that check at
+// once do not remove each other's
+func dpopKeychainProbe() string {
+	return ".probe." + strconv.Itoa(os.Getpid())
+}
 
+// available writes an entry, reads it back and removes it: a keychain can be there to read and still take no
+// entry, and a login is not started before its key has a place to go
 func (keychainKeyStore) available() error {
-	if _, err := keyring.Get(dpopKeychainService, dpopKeychainProbe); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+	probe := dpopKeychainProbe()
+	if err := keyring.Set(dpopKeychainService, probe, "probe"); err != nil {
 		return err
 	}
-	return nil
+	_, err := keyring.Get(dpopKeychainService, probe)
+	if removeErr := keyring.Delete(dpopKeychainService, probe); err == nil && removeErr != nil && !errors.Is(removeErr, keyring.ErrNotFound) {
+		err = removeErr
+	}
+	return err
 }
 
 func (keychainKeyStore) save(tokenPath, key string, token *AccessToken) error {

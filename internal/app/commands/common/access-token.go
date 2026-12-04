@@ -601,7 +601,6 @@ func SaveAccessToken(target *remote.RemoteData, token *AccessToken) error {
 	}
 	// the key of the new login is kept first, under an id of its own, and the key of the login it replaces is
 	// forgotten last: whether the file is written or not, the login in it has its key
-	replaced := readTokenQuietly(path)
 	keptNow := false
 	if token.IsDpop() && token.DpopKeyStore == "" {
 		if token.dpop == nil {
@@ -612,7 +611,12 @@ func SaveAccessToken(target *remote.RemoteData, token *AccessToken) error {
 		}
 		keptNow = true
 	}
-	if err := writeToken(path, token); err != nil {
+	var replaced *AccessToken
+	err = withTokenLock(path, func() error {
+		replaced = readTokenQuietly(path)
+		return writeToken(path, token)
+	})
+	if err != nil {
 		if keptNow {
 			forgetDpopKey(token)
 			token.DpopKeyStore, token.DpopKeyId, token.DpopKey = "", "", ""
@@ -631,8 +635,12 @@ func RemoveAccessToken(target *remote.RemoteData) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	removed := readTokenQuietly(path)
-	if err := os.Remove(path); err != nil {
+	var removed *AccessToken
+	err = withTokenLock(path, func() error {
+		removed = readTokenQuietly(path)
+		return os.Remove(path)
+	})
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
@@ -743,16 +751,27 @@ func renewLogin(c *cli.Context, path string, token *AccessToken) *AccessToken {
 	}
 	refreshed, err := refreshAccessToken(OAuthClient(c), token)
 
-	current := readToken(path)
-	unchanged := current != nil && current.RefreshToken == token.RefreshToken
+	// whether the file still holds the login that was refreshed is looked at, and acted on, under the file's
+	// lock: a login made meanwhile by another command is kept
+	unchanged := func() *AccessToken {
+		if current := readToken(path); current != nil && current.RefreshToken == token.RefreshToken {
+			return current
+		}
+		return nil
+	}
 	var rejected *loginRejectedError
 	if errors.As(err, &rejected) {
 		fmt.Fprintf(os.Stderr, "Login to %s has expired (%v). Run 'enonic login' to log in again.\n", token.Resource, err)
-		if unchanged {
-			if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
-				forgetDpopKey(current)
+		var removed *AccessToken
+		withTokenLock(path, func() error {
+			if current := unchanged(); current != nil {
+				if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+					removed = current
+				}
 			}
-		}
+			return nil
+		})
+		forgetDpopKey(removed)
 		return nil
 	} else if err != nil {
 		// the login may still be good once the authorization server is reachable, so keep it, and don't fall
@@ -761,10 +780,14 @@ func renewLogin(c *cli.Context, path string, token *AccessToken) *AccessToken {
 		exit(1)
 		return nil
 	}
-	if unchanged {
-		if err := writeToken(path, refreshed); err != nil {
-			fmt.Fprintf(os.Stderr, "Could not save refreshed access token: %v\n", err)
+	err = withTokenLock(path, func() error {
+		if unchanged() != nil {
+			return writeToken(path, refreshed)
 		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not save refreshed access token: %v\n", err)
 	}
 	return refreshed
 }
