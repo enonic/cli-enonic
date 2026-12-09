@@ -21,11 +21,11 @@ import (
 
 const XP_READY_TIMEOUT = 3 * time.Minute
 
-// schemaJarPath returns build/libs/<short name>.jar, where the short name is the last segment
-// of the application name (e.g. "myapp" for "com.example.myapp"). Schema applications have no
-// version, so the file name carries none either.
-func schemaJarPath(prjPath, appName string) string {
-	return filepath.Join(prjPath, "build", "libs", destFromName(appName)+".jar")
+// schemaJarPath returns build/libs/<short name>-<version>.jar, where the short name is the last segment
+// of the application name (e.g. "myapp-1.0.0.jar" for "com.example.myapp" 1.0.0), the way gradle names
+// the jar of an application.
+func schemaJarPath(prjPath, appName, version string) string {
+	return filepath.Join(prjPath, "build", "libs", destFromName(appName)+"-"+version+".jar")
 }
 
 func cmsDescriptorRequiredError(prjPath string) error {
@@ -39,8 +39,9 @@ func cmsDescriptorRequiredError(prjPath string) error {
 		common.CMS_DIR_NAME, common.CMS_DESCRIPTOR_FILES[0], common.CMS_DIR_NAME, common.CMS_DESCRIPTOR_FILES[1])
 }
 
-// loadSchemaApp reads the application descriptor and checks that the project can be packaged:
-// the application name must be valid and the CMS descriptor must be present.
+// loadSchemaApp reads the application descriptor and checks that the project can be packaged: the application
+// name and version must be declared and valid (the jar has no manifest, XP reads them from the descriptor),
+// the system versions must be valid when declared, and the CMS descriptor must be present.
 func loadSchemaApp(prjPath string) (*common.AppDescriptor, error) {
 	descriptor, err := common.ReadAppDescriptor(prjPath)
 	if err != nil {
@@ -56,6 +57,9 @@ func loadSchemaApp(prjPath string) (*common.AppDescriptor, error) {
 	if err := common.ValidateAppName(descriptor.Name); err != nil {
 		return nil, fmt.Errorf("%w (see %s)", err, common.APP_DESCRIPTOR_FILES[0])
 	}
+	if err := common.ValidateAppDescriptorVersions(descriptor); err != nil {
+		return nil, fmt.Errorf("%w (see %s)", err, common.APP_DESCRIPTOR_FILES[0])
+	}
 	if common.FindCmsDescriptorFile(prjPath) == "" {
 		return nil, cmsDescriptorRequiredError(prjPath)
 	}
@@ -63,7 +67,7 @@ func loadSchemaApp(prjPath string) (*common.AppDescriptor, error) {
 }
 
 func addZipDir(zw *zip.Writer, name string, info fs.FileInfo) error {
-	// directory entries let OSGi find resources by folder (Bundle.findEntries)
+	// directory entries mirror the project layout for whoever lists the jar; XP ignores them
 	header := &zip.FileHeader{Name: name, Method: zip.Store, Modified: info.ModTime()}
 	header.SetMode(info.Mode())
 	_, err := zw.CreateHeader(header)
@@ -86,24 +90,18 @@ func addZipFile(zw *zip.Writer, name, path string, info fs.FileInfo) error {
 	return err
 }
 
-func isSchemaAppFile(name string) bool {
-	ext := filepath.Ext(name)
-	for _, allowed := range common.SCHEMA_APP_FILE_EXTENSIONS {
-		if strings.EqualFold(ext, allowed) {
-			return true
-		}
-	}
-	return false
-}
-
-// isPackableFile reports whether a file is packaged into the jar: it must be a regular file with
-// one of the schema application extensions (see isSchemaAppFile).
+// isPackableFile reports whether a file is packaged into the jar: it must be a regular file at a path XP
+// serves as a schema resource (see common.IsSchemaResourcePath); XP rejects a jar shipping anything else.
 func isPackableFile(name, path string, info fs.FileInfo) bool {
 	if !info.Mode().IsRegular() {
 		fmt.Fprintf(os.Stderr, "Skipping '%s': not a regular file\n", path)
 		return false
 	}
-	return isSchemaAppFile(name)
+	if !common.IsSchemaResourcePath(name) {
+		fmt.Fprintf(os.Stderr, "Skipping '%s': not a schema resource\n", path)
+		return false
+	}
+	return true
 }
 
 func addSchemaFile(zw *zip.Writer, name, path string, info fs.FileInfo) (bool, error) {
@@ -165,12 +163,13 @@ func parentDirs(name string) []string {
 	return dirs
 }
 
-// writeSchemaJar packs a schema application into a jar: the manifest as the first entry, followed by the
-// application descriptor, the application icon (when present) and the cms folder, all at the jar root.
-// Only yaml, yml and svg files are packaged (see isSchemaAppFile); folders of cms are kept only when
-// they contain (directly or in a subfolder) at least one packaged file, so no empty folders end up in
-// the jar. Nothing else from the project folder is included.
-func writeSchemaJar(prjPath, jarPath string, manifest Manifest) error {
+// writeSchemaJar packs a schema application into a jar: the application descriptor as the first entry,
+// followed by the application icon (when present) and the cms folder, all at the jar root. The jar has no
+// manifest: XP installs a jar without one as a codeless application, reading what a manifest would declare
+// (name, version, system version range) from the descriptor. Only schema resources are packaged (see
+// isPackableFile); folders of cms are kept only when they contain (directly or in a subfolder) at least one
+// packaged file, so no empty folders end up in the jar. Nothing else from the project folder is included.
+func writeSchemaJar(prjPath, jarPath string) error {
 	descriptorFile := common.FindAppDescriptorFile(prjPath)
 	if descriptorFile == "" {
 		return fmt.Errorf("application descriptor %s not found in '%s'", common.APP_DESCRIPTOR_FILES[0], prjPath)
@@ -198,15 +197,6 @@ func writeSchemaJar(prjPath, jarPath string, manifest Manifest) error {
 	defer file.Close()
 
 	zw := zip.NewWriter(file)
-
-	// manifest must be the first entry of a jar
-	mw, err := zw.CreateHeader(&zip.FileHeader{Name: MANIFEST_PATH, Method: zip.Deflate, Modified: time.Now()})
-	if err != nil {
-		return err
-	}
-	if err := manifest.Write(mw); err != nil {
-		return err
-	}
 
 	info, err := os.Stat(descriptorFile)
 	if err != nil {
@@ -276,13 +266,10 @@ func isCmsDescriptorEntry(name string) bool {
 }
 
 func buildSchemaJar(prjPath string, descriptor *common.AppDescriptor) string {
-	manifest, err := buildSchemaManifest(descriptor)
-	util.Fatal(err, "Could not create application manifest: ")
+	jarPath := schemaJarPath(prjPath, descriptor.Name, descriptor.Version)
+	fmt.Fprintf(os.Stderr, "Building schema application '%s' %s...\n", descriptor.Name, descriptor.Version)
 
-	jarPath := schemaJarPath(prjPath, descriptor.Name)
-	fmt.Fprintf(os.Stderr, "Building schema application '%s'...\n", descriptor.Name)
-
-	err = writeSchemaJar(prjPath, jarPath, manifest)
+	err := writeSchemaJar(prjPath, jarPath)
 	util.Fatal(err, "Could not build application: ")
 
 	fmt.Fprintf(os.Stderr, "Built %s\n", jarPath)

@@ -492,7 +492,7 @@ OPTIONS:
 
 Installs an application on all nodes.
 
- $ enonic app install [--url <value>] [--file <value>] [-a <value>] [--cred-file <value>] [-f]
+ $ enonic app install [--url <value>] [--file <value>] [--overwrite] [-a <value>] [--cred-file <value>] [-f]
 
 Options:
 [cols="1,3", options="header"]
@@ -506,6 +506,9 @@ Options:
 |`--file`
 |path to an application file (mutually exclusive with url, used if both are present)
 
+|`--overwrite`
+|install over a codeless application, or over an application whose schema was modified after it was installed, replacing its descriptor and schema (see below)
+
 include::.snippets.adoc[tag=credentials-flags]
 
 |`-f, --force`
@@ -513,6 +516,8 @@ include::.snippets.adoc[tag=credentials-flags]
 |===
 
 include::.snippets.adoc[tag=credentials-flags-notes]
+
+XP refuses to install over an application when the installation would replace something that exists as nodes only: the descriptor and schema of a *codeless application* (installed from a jar without a manifest, see <<dev#schema-applications, schema applications>>, or created through the application API), or the schema of any application that was modified through the schema API after it was installed (the modifications would be lost). In that case CLI prints the reason and asks whether to install over the application anyway. With `--overwrite` the application is installed over without asking; in non-interactive mode (`-f`) without `--overwrite` the installation is refused.
 
 .Example installing app from a URL:
 ----

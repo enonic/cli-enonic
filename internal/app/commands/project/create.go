@@ -36,8 +36,10 @@ var appNameRegex = regexp.MustCompile("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)*$")
 
 const MIN_APP_NAME_LENGTH = 3
 
-var descriptorNameLineRegex = regexp.MustCompile(`^name\s*:`)
-var descriptorKindLineRegex = regexp.MustCompile(`^kind\s*:`)
+const DESCRIPTOR_KIND_KEY = "kind"
+const DESCRIPTOR_NAME_KEY = "name"
+const DESCRIPTOR_VERSION_KEY = "version"
+
 var DEFAULT_VERSION = "1.0.0-SNAPSHOT"
 var UPSTREAM_NAME = "origin"
 var MARKET_STARTERS_REQUEST = `{
@@ -172,12 +174,17 @@ func ProjectCreateWizard(c *cli.Context, simplified bool) (*common.ProjectData, 
 
 	// the project kind is only known once the starter is cloned
 	isSchema := common.IsSchemaProject(dest)
+	version = ensureVersion(c, version)
 	if isSchema {
-		// schema applications have no version, the name goes to the application descriptor
-		err := setAppDescriptorName(common.FindAppDescriptorFile(dest), strings.ToLower(name))
+		// the name and the version go to the application descriptor; XP reads the version as a semantic version
+		descriptorFile := common.FindAppDescriptorFile(dest)
+		err := setAppDescriptorName(descriptorFile, strings.ToLower(name))
 		util.Fatal(err, "Could not set application name in "+common.APP_DESCRIPTOR_FILES[0]+": ")
+		semanticVersion, err := common.ToSemanticVersion(version)
+		util.Fatal(err, "Could not set application version in "+common.APP_DESCRIPTOR_FILES[0]+": ")
+		err = setAppDescriptorVersion(descriptorFile, semanticVersion)
+		util.Fatal(err, "Could not set application version in "+common.APP_DESCRIPTOR_FILES[0]+": ")
 	} else {
-		version = ensureVersion(c, version)
 		propsFile := filepath.Join(dest, "gradle.properties")
 		processGradleProperties(propsFile, strings.ToLower(name), version)
 	}
@@ -224,10 +231,26 @@ func ProjectCreateWizard(c *cli.Context, simplified bool) (*common.ProjectData, 
 	return pData, newBox
 }
 
-// setAppDescriptorName sets the top-level `name` in the application descriptor, keeping the rest of the file
-// (comments, quoting, line endings) untouched. An existing `name` line is replaced, otherwise the line is
-// inserted right after `kind`, or at the top of the document when there is no `kind`.
+// setAppDescriptorName sets the top-level `name` in the application descriptor: an existing `name` line is
+// replaced, otherwise the line is inserted right after `kind`.
 func setAppDescriptorName(file, name string) error {
+	return setAppDescriptorField(file, DESCRIPTOR_NAME_KEY, name, DESCRIPTOR_KIND_KEY)
+}
+
+// setAppDescriptorVersion sets the top-level `version` in the application descriptor: an existing `version` line is
+// replaced, otherwise the line is inserted right after `name`, or after `kind` when there is no `name`.
+func setAppDescriptorVersion(file, version string) error {
+	return setAppDescriptorField(file, DESCRIPTOR_VERSION_KEY, version, DESCRIPTOR_NAME_KEY, DESCRIPTOR_KIND_KEY)
+}
+
+func descriptorLineRegex(key string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(key) + `\s*:`)
+}
+
+// setAppDescriptorField sets a top-level scalar field in the application descriptor, keeping the rest of the file
+// (comments, quoting, line endings) untouched. An existing line of the key is replaced, otherwise the line is
+// inserted right after the first of the `after` keys present in the file, or at the top of the document when none is.
+func setAppDescriptorField(file, key, value string, after ...string) error {
 	if file == "" {
 		return fmt.Errorf("application descriptor not found")
 	}
@@ -255,11 +278,12 @@ func setAppDescriptorName(file, name string) error {
 		lines = lines[:len(lines)-1]
 	}
 
-	nameLine := fmt.Sprintf("name: %q", name)
+	fieldLine := fmt.Sprintf("%s: %q", key, value)
+	keyRegex := descriptorLineRegex(key)
 	replaced := false
 	for i, line := range lines {
-		if descriptorNameLineRegex.MatchString(line) {
-			lines[i] = nameLine
+		if keyRegex.MatchString(line) {
+			lines[i] = fieldLine
 			replaced = true
 			break
 		}
@@ -269,13 +293,17 @@ func setAppDescriptorName(file, name string) error {
 		if len(lines) > 0 && strings.TrimRight(lines[0], " \t") == "---" {
 			insertAt = 1
 		}
-		for i, line := range lines {
-			if descriptorKindLineRegex.MatchString(line) {
-				insertAt = i + 1
-				break
+	afterKeys:
+		for _, afterKey := range after {
+			afterRegex := descriptorLineRegex(afterKey)
+			for i, line := range lines {
+				if afterRegex.MatchString(line) {
+					insertAt = i + 1
+					break afterKeys
+				}
 			}
 		}
-		lines = append(lines[:insertAt], append([]string{nameLine}, lines[insertAt:]...)...)
+		lines = append(lines[:insertAt], append([]string{fieldLine}, lines[insertAt:]...)...)
 	}
 
 	return os.WriteFile(file, []byte(prefix+strings.Join(lines, eol)+eol), info.Mode())

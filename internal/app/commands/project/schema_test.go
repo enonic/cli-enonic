@@ -33,13 +33,11 @@ func writeProject(t *testing.T, files map[string]string) string {
 	return prjPath
 }
 
-var testManifest = Manifest{{"Manifest-Version", "1.0"}}
-
 // packProject builds the jar of the project and returns the entry names in order and their contents.
 func packProject(t *testing.T, prjPath string) ([]string, map[string]string) {
 	t.Helper()
 	jarPath := filepath.Join(t.TempDir(), "build", "libs", "app.jar")
-	if err := writeSchemaJar(prjPath, jarPath, testManifest); err != nil {
+	if err := writeSchemaJar(prjPath, jarPath); err != nil {
 		t.Fatalf("writeSchemaJar failed: %v", err)
 	}
 
@@ -77,7 +75,7 @@ func assertNames(t *testing.T, got, want []string) {
 	}
 }
 
-const minimalDescriptor = "kind: \"Application\"\nname: \"com.example.myapp\"\n"
+const minimalDescriptor = "kind: \"Application\"\nname: \"com.example.myapp\"\nversion: \"1.0.0\"\n"
 const minimalCms = "kind: \"CMS\"\n"
 
 func TestWriteSchemaJar_MinimalLayout(t *testing.T) {
@@ -87,15 +85,19 @@ func TestWriteSchemaJar_MinimalLayout(t *testing.T) {
 	})
 	names, entries := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yaml", "cms/", "cms/cms.yaml"})
+	assertNames(t, names, []string{"enonic.yaml", "cms/", "cms/cms.yaml"})
 	if entries["enonic.yaml"] != minimalDescriptor {
 		t.Errorf("unexpected enonic.yaml content %q", entries["enonic.yaml"])
 	}
 	if entries["cms/cms.yaml"] != minimalCms {
 		t.Errorf("unexpected cms/cms.yaml content %q", entries["cms/cms.yaml"])
 	}
-	if !strings.HasPrefix(entries[MANIFEST_PATH], "Manifest-Version: 1.0") {
-		t.Errorf("unexpected manifest content %q", entries[MANIFEST_PATH])
+	// a jar without a manifest is a codeless application for XP: the descriptor stands in for the manifest
+	if _, ok := entries["META-INF/MANIFEST.MF"]; ok {
+		t.Error("the jar must not contain a manifest")
+	}
+	if names[0] != "enonic.yaml" {
+		t.Errorf("the descriptor must be the first entry, got %s", names[0])
 	}
 }
 
@@ -108,7 +110,7 @@ func TestWriteSchemaJar_IncludesIcon(t *testing.T) {
 	})
 	names, entries := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yaml", "enonic.svg", "cms/", "cms/cms.yaml"})
+	assertNames(t, names, []string{"enonic.yaml", "enonic.svg", "cms/", "cms/cms.yaml"})
 	if entries["enonic.svg"] != icon {
 		t.Errorf("unexpected enonic.svg content %q", entries["enonic.svg"])
 	}
@@ -125,7 +127,7 @@ func TestWriteSchemaJar_NestedCmsTree(t *testing.T) {
 	names, _ := packProject(t, prjPath)
 
 	assertNames(t, names, []string{
-		MANIFEST_PATH, "enonic.yaml", "cms/", "cms/cms.yaml",
+		"enonic.yaml", "cms/", "cms/cms.yaml",
 		"cms/content-types/", "cms/content-types/article/",
 		"cms/content-types/article/article.svg", "cms/content-types/article/article.yaml",
 	})
@@ -136,38 +138,72 @@ func TestWriteSchemaJar_NestedCmsTree(t *testing.T) {
 	}
 }
 
-func TestWriteSchemaJar_PacksOnlySchemaFiles(t *testing.T) {
+// only the resources XP serves for a codeless application are packaged: a jar without a manifest shipping anything
+// else is rejected by XP
+func TestWriteSchemaJar_PacksOnlySchemaResources(t *testing.T) {
 	prjPath := writeProject(t, map[string]string{
 		"enonic.yaml":                                minimalDescriptor,
 		"enonic.svg":                                 "<svg/>",
 		"cms/cms.yaml":                               minimalCms,
+		"cms/style/style.yaml":                       "kind: \"Style\"\n",
 		"cms/content-types/article/article.yaml":     "kind: \"ContentType\"\n",
-		"cms/content-types/article/article.svg":      "<svg/>",
+		"cms/content-types/article/article.png":      "png",
 		"cms/mixins/address.yml":                     "kind: \"Mixin\"\n",
+		"cms/parts/hero.yaml":                        "kind: \"Part\"\n",
+		"cms/parts/hero.svg":                         "<svg/>",
+		"cms/i18n/phrases/phrases_en.properties":     "title=Title",
 		"cms/.gitkeep":                               "",
-		"cms/parts/.gitkeep":                         "",
+		"cms/layouts/.gitkeep":                       "",
 		"cms/README.md":                              "# readme",
+		"cms/README.yaml":                            "notes", // yaml outside a schema folder
 		"cms/site.json":                              "{}",
+		"cms/content-types/article/other.yaml":       "misnamed", // not named after its folder
 		"cms/content-types/article/icon.png":         "png",
 		"cms/content-types/article/notes.txt":        "notes",
 		"cms/content-types/article/article.yaml.bak": "backup",
+		"cms/layouts/two-column.svg":                 "<svg/>", // layouts have no icons
+		"cms/x-data/extra.yaml":                      "kind: \"XData\"\n",
 	})
 	names, _ := packProject(t, prjPath)
 
 	assertNames(t, names, []string{
-		MANIFEST_PATH, "enonic.yaml", "enonic.svg", "cms/", "cms/cms.yaml",
+		"enonic.yaml", "enonic.svg", "cms/", "cms/cms.yaml",
 		"cms/content-types/", "cms/content-types/article/",
-		"cms/content-types/article/article.svg", "cms/content-types/article/article.yaml",
+		"cms/content-types/article/article.png", "cms/content-types/article/article.yaml",
+		"cms/i18n/", "cms/i18n/phrases/", "cms/i18n/phrases/phrases_en.properties",
 		"cms/mixins/", "cms/mixins/address.yml",
+		"cms/parts/", "cms/parts/hero.svg", "cms/parts/hero.yaml",
+		"cms/style/", "cms/style/style.yaml",
 	})
+}
+
+// the jar XP's ApplicationServiceTest installs as a codeless application: descriptor, icon, cms descriptor and a
+// content type, nothing else and no manifest
+func TestWriteSchemaJar_CodelessApplication(t *testing.T) {
+	prjPath := writeProject(t, map[string]string{
+		"enonic.yaml":                   "kind: \"Application\"\nname: \"codelessapp\"\nversion: \"1.0.0\"\ntitle: \"Codeless\"\n",
+		"enonic.svg":                    "<svg>codeless</svg>",
+		"cms/cms.yaml":                  "kind: \"CMS\"",
+		"cms/content-types/mytype.yaml": "kind: \"ContentType\"\nsuperType: \"base:structured\"\ntitle: \"My type\"\n",
+	})
+	names, _ := packProject(t, prjPath)
+
+	assertNames(t, names, []string{
+		"enonic.yaml", "enonic.svg", "cms/", "cms/cms.yaml", "cms/content-types/", "cms/content-types/mytype.yaml",
+	})
+	for _, name := range names {
+		if !strings.HasSuffix(name, "/") && !common.IsSchemaResourcePath(name) {
+			t.Errorf("entry %q is not served by XP without a bundle", name)
+		}
+	}
 }
 
 func TestWriteSchemaJar_SkipsEmptyFolders(t *testing.T) {
 	prjPath := writeProject(t, map[string]string{
 		"enonic.yaml":                            minimalDescriptor,
 		"cms/cms.yaml":                           minimalCms,
-		"cms/a/":                                 "", // empty folder lexically before a file of the same level
-		"cms/b.yaml":                             "kind: \"Mixin\"\n",
+		"cms/mixins/a/":                          "", // empty folder lexically before a file of the same level
+		"cms/mixins/b.yaml":                      "kind: \"Mixin\"\n",
 		"cms/content-types/article/article.yaml": "kind: \"ContentType\"\n", // packaged file only in a subfolder
 		"cms/empty/":                             "",
 		"cms/x-data/deep/.gitkeep":               "", // nested folders with no packaged file
@@ -176,8 +212,9 @@ func TestWriteSchemaJar_SkipsEmptyFolders(t *testing.T) {
 	names, _ := packProject(t, prjPath)
 
 	assertNames(t, names, []string{
-		MANIFEST_PATH, "enonic.yaml", "cms/", "cms/b.yaml", "cms/cms.yaml",
+		"enonic.yaml", "cms/", "cms/cms.yaml",
 		"cms/content-types/", "cms/content-types/article/", "cms/content-types/article/article.yaml",
+		"cms/mixins/", "cms/mixins/b.yaml",
 	})
 }
 
@@ -194,30 +231,6 @@ func TestParentDirs(t *testing.T) {
 	}
 }
 
-func TestIsSchemaAppFile(t *testing.T) {
-	cases := map[string]bool{
-		"a.yaml":                  true,
-		"a.yml":                   true,
-		"a.svg":                   true,
-		"A.YAML":                  true,
-		"a.SVG":                   true,
-		"cms/cms.yaml":            true,
-		"cms/parts/hero/hero.svg": true,
-		".gitkeep":                false,
-		"a.png":                   false,
-		"a.json":                  false,
-		"a.txt":                   false,
-		"a.yaml.bak":              false,
-		"yaml":                    false,
-		"a.jpg":                   false,
-	}
-	for name, want := range cases {
-		if got := isSchemaAppFile(name); got != want {
-			t.Errorf("isSchemaAppFile(%q) = %v, want %v", name, got, want)
-		}
-	}
-}
-
 func TestWriteSchemaJar_ExcludesProjectFiles(t *testing.T) {
 	prjPath := writeProject(t, map[string]string{
 		"enonic.yaml":          minimalDescriptor,
@@ -230,14 +243,12 @@ func TestWriteSchemaJar_ExcludesProjectFiles(t *testing.T) {
 		"src/main/js/index.js": "",
 		"other.yaml":           "kind: \"Other\"\n",
 		"icon.svg":             "<svg/>",
-		MANIFEST_PATH:          "Manifest-Version: 1.0\r\nBundle-SymbolicName: other\r\n\r\n",
+		"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\r\nBundle-SymbolicName: other\r\n\r\n",
 	})
-	names, entries := packProject(t, prjPath)
+	names, _ := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yaml", "cms/", "cms/cms.yaml"})
-	if strings.Contains(entries[MANIFEST_PATH], "other") {
-		t.Errorf("project manifest must not be used, got %q", entries[MANIFEST_PATH])
-	}
+	// a manifest of the project is not packaged either: with one the jar would be installed as a bundle
+	assertNames(t, names, []string{"enonic.yaml", "cms/", "cms/cms.yaml"})
 }
 
 func TestWriteSchemaJar_UsesYmlDescriptor(t *testing.T) {
@@ -247,7 +258,7 @@ func TestWriteSchemaJar_UsesYmlDescriptor(t *testing.T) {
 	})
 	names, _ := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yml", "cms/", "cms/cms.yaml"})
+	assertNames(t, names, []string{"enonic.yml", "cms/", "cms/cms.yaml"})
 }
 
 func TestWriteSchemaJar_PrefersYamlOverYml(t *testing.T) {
@@ -258,7 +269,7 @@ func TestWriteSchemaJar_PrefersYamlOverYml(t *testing.T) {
 	})
 	names, entries := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yaml", "cms/", "cms/cms.yaml"})
+	assertNames(t, names, []string{"enonic.yaml", "cms/", "cms/cms.yaml"})
 	if entries["enonic.yaml"] != minimalDescriptor {
 		t.Errorf("unexpected enonic.yaml content %q", entries["enonic.yaml"])
 	}
@@ -271,7 +282,7 @@ func TestWriteSchemaJar_AcceptsCmsYml(t *testing.T) {
 	})
 	names, _ := packProject(t, prjPath)
 
-	assertNames(t, names, []string{MANIFEST_PATH, "enonic.yaml", "cms/", "cms/cms.yml"})
+	assertNames(t, names, []string{"enonic.yaml", "cms/", "cms/cms.yml"})
 }
 
 func TestWriteSchemaJar_Errors(t *testing.T) {
@@ -293,7 +304,7 @@ func TestWriteSchemaJar_Errors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prjPath := writeProject(t, tc.files)
 			jarPath := filepath.Join(t.TempDir(), "app.jar")
-			err := writeSchemaJar(prjPath, jarPath, testManifest)
+			err := writeSchemaJar(prjPath, jarPath)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -306,7 +317,20 @@ func TestWriteSchemaJar_Errors(t *testing.T) {
 
 func TestLoadSchemaApp(t *testing.T) {
 	descriptorWithName := func(name string) string {
-		return "kind: \"Application\"\nname: \"" + name + "\"\n"
+		return "kind: \"Application\"\nname: \"" + name + "\"\nversion: \"1.0.0\"\n"
+	}
+	descriptorWithVersions := func(version, min, max string) string {
+		d := "kind: \"Application\"\nname: \"com.example.myapp\"\n"
+		if version != "" {
+			d += "version: \"" + version + "\"\n"
+		}
+		if min != "" {
+			d += "minSystemVersion: \"" + min + "\"\n"
+		}
+		if max != "" {
+			d += "maxSystemVersion: \"" + max + "\"\n"
+		}
+		return d
 	}
 	cases := []struct {
 		name  string
@@ -315,13 +339,20 @@ func TestLoadSchemaApp(t *testing.T) {
 	}{
 		{"valid", map[string]string{"enonic.yaml": minimalDescriptor, "cms/cms.yaml": minimalCms}, ""},
 		{"valid underscore and upper case", map[string]string{"enonic.yaml": descriptorWithName("com.Example.my_app"), "cms/cms.yaml": minimalCms}, ""},
-		{"missing name", map[string]string{"enonic.yaml": "kind: \"Application\"\n", "cms/cms.yaml": minimalCms}, "application name is missing"},
+		{"missing name", map[string]string{"enonic.yaml": "kind: \"Application\"\nversion: \"1.0.0\"\n", "cms/cms.yaml": minimalCms}, "application name is missing"},
+		{"missing version", map[string]string{"enonic.yaml": "kind: \"Application\"\nname: \"com.example.myapp\"\n", "cms/cms.yaml": minimalCms}, "application version is missing"},
+		{"semantic pre-release", map[string]string{"enonic.yaml": descriptorWithVersions("1.0.0-SNAPSHOT", "", ""), "cms/cms.yaml": minimalCms}, ""},
+		{"osgi qualifier", map[string]string{"enonic.yaml": descriptorWithVersions("1.0.0.SNAPSHOT", "", ""), "cms/cms.yaml": minimalCms}, "invalid version '1.0.0.SNAPSHOT'"},
+		{"short version", map[string]string{"enonic.yaml": descriptorWithVersions("1.0", "", ""), "cms/cms.yaml": minimalCms}, "invalid version '1.0'"},
+		{"system versions", map[string]string{"enonic.yaml": descriptorWithVersions("1.0.0", "8.1.0", "9.0.0"), "cms/cms.yaml": minimalCms}, ""},
+		{"invalid min system version", map[string]string{"enonic.yaml": descriptorWithVersions("1.0.0", "8.x", ""), "cms/cms.yaml": minimalCms}, "invalid minSystemVersion"},
+		{"empty system version range", map[string]string{"enonic.yaml": descriptorWithVersions("1.0.0", "9.0.0", "8.1.0"), "cms/cms.yaml": minimalCms}, "must be lower than maxSystemVersion"},
 		{"dash", map[string]string{"enonic.yaml": descriptorWithName("com-example"), "cms/cms.yaml": minimalCms}, "is not valid"},
 		{"leading dot", map[string]string{"enonic.yaml": descriptorWithName(".com"), "cms/cms.yaml": minimalCms}, "is not valid"},
 		{"double dot", map[string]string{"enonic.yaml": descriptorWithName("com..x"), "cms/cms.yaml": minimalCms}, "is not valid"},
 		{"trailing dot", map[string]string{"enonic.yaml": descriptorWithName("com."), "cms/cms.yaml": minimalCms}, "is not valid"},
 		{"too long", map[string]string{"enonic.yaml": descriptorWithName(strings.Repeat("a", 64)), "cms/cms.yaml": minimalCms}, "is too long"},
-		{"unknown field", map[string]string{"enonic.yaml": "kind: \"Application\"\nname: \"com.example.myapp\"\ntype: \"Static\"\n", "cms/cms.yaml": minimalCms}, "type"},
+		{"unknown field", map[string]string{"enonic.yaml": minimalDescriptor + "type: \"Static\"\n", "cms/cms.yaml": minimalCms}, "type"},
 		{"missing cms", map[string]string{"enonic.yaml": minimalDescriptor}, "cms/cms.yaml is required"},
 		{"no descriptor", map[string]string{"cms/cms.yaml": minimalCms}, "enonic.yaml not found"},
 	}
@@ -348,70 +379,9 @@ func TestLoadSchemaApp(t *testing.T) {
 	}
 }
 
-func manifestValue(m Manifest, name string) (string, bool) {
-	for _, attr := range m {
-		if attr.Name == name {
-			return attr.Value, true
-		}
-	}
-	return "", false
-}
-
-func TestBuildSchemaManifest(t *testing.T) {
-	descriptor := &common.AppDescriptor{
-		Kind:       "Application",
-		Name:       "com.example.myapp",
-		Title:      common.LocalizedText{Text: "My App"},
-		VendorName: "Enonic AS",
-		VendorUrl:  "https://enonic.com",
-		Url:        "https://example.com",
-	}
-	manifest, err := buildSchemaManifest(descriptor)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	expected := map[string]string{
-		"Manifest-Version":    "1.0",
-		"Bundle-SymbolicName": "com.example.myapp",
-		"Bundle-Name":         "My App",
-		"X-Bundle-Type":       "application",
-		"X-System-Version":    "[8.1,9)",
-		"X-Vendor-Name":       "Enonic AS",
-		"X-Vendor-Url":        "https://enonic.com",
-		"X-Application-Url":   "https://example.com",
-	}
-	for name, want := range expected {
-		if got, ok := manifestValue(manifest, name); !ok || got != want {
-			t.Errorf("expected %s: %q, got %q (present: %v)", name, want, got, ok)
-		}
-	}
-	if _, ok := manifestValue(manifest, "Bundle-Version"); ok {
-		t.Error("Bundle-Version must not be written")
-	}
-	if manifest[0].Name != "Manifest-Version" {
-		t.Errorf("Manifest-Version must be the first attribute, got %s", manifest[0].Name)
-	}
-}
-
-func TestBuildSchemaManifest_OmitsEmptyOptionalHeaders(t *testing.T) {
-	manifest, err := buildSchemaManifest(&common.AppDescriptor{Kind: "Application", Name: "com.example.myapp"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"Bundle-Name", "X-Vendor-Name", "X-Vendor-Url", "X-Application-Url"} {
-		if _, ok := manifestValue(manifest, name); ok {
-			t.Errorf("%s must be omitted when empty", name)
-		}
-	}
-	if _, err := buildSchemaManifest(nil); err == nil {
-		t.Error("expected an error for a nil descriptor")
-	}
-}
-
 func TestSchemaJarPath(t *testing.T) {
-	got := schemaJarPath("prj", "com.example.myapp")
-	want := filepath.Join("prj", "build", "libs", "myapp.jar")
+	got := schemaJarPath("prj", "com.example.myapp", "1.0.0-SNAPSHOT")
+	want := filepath.Join("prj", "build", "libs", "myapp-1.0.0-SNAPSHOT.jar")
 	if got != want {
 		t.Errorf("expected %s, got %s", want, got)
 	}
@@ -495,5 +465,52 @@ func TestSetAppDescriptorName(t *testing.T) {
 
 	if err := setAppDescriptorName("", "com.example.new"); err == nil {
 		t.Error("expected an error for a missing descriptor file")
+	}
+}
+
+func TestSetAppDescriptorVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			"insert after name",
+			"kind: \"Application\"\nname: \"com.example.myapp\"\ntitle: \"T\"\n",
+			"kind: \"Application\"\nname: \"com.example.myapp\"\nversion: \"1.0.0-SNAPSHOT\"\ntitle: \"T\"\n",
+		},
+		{
+			"insert after kind without name",
+			"kind: \"Application\"\ntitle: \"T\"\n",
+			"kind: \"Application\"\nversion: \"1.0.0-SNAPSHOT\"\ntitle: \"T\"\n",
+		},
+		{
+			"replace existing version",
+			"kind: \"Application\"\nversion: 0.1.0 # old\nname: \"com.example.myapp\"\n",
+			"kind: \"Application\"\nversion: \"1.0.0-SNAPSHOT\"\nname: \"com.example.myapp\"\n",
+		},
+		{
+			"insert at top without kind and name",
+			"title: \"T\"\n",
+			"version: \"1.0.0-SNAPSHOT\"\ntitle: \"T\"\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "enonic.yaml")
+			if err := os.WriteFile(file, []byte(tc.in), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := setAppDescriptorVersion(file, "1.0.0-SNAPSHOT"); err != nil {
+				t.Fatalf("setAppDescriptorVersion failed: %v", err)
+			}
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("expected %q, got %q", tc.want, string(got))
+			}
+		})
 	}
 }

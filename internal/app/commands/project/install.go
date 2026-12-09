@@ -20,6 +20,7 @@ var Install = cli.Command{
 			Name:  "skip-start",
 			Usage: "Don't ask to start the sandbox linked to a schema application before installing",
 		},
+		app.OVERWRITE_FLAG,
 		common.FORCE_FLAG,
 	}, common.AUTH_AND_TLS_FLAGS...),
 	Action: func(c *cli.Context) error {

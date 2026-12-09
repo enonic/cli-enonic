@@ -47,8 +47,8 @@ func TestAppRequests_ServerApi(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want, path := range map[string]string{
-		"/server:app/install": createInstallRequest(c, jar, "", true).URL.Path,
-		"/server:app/pull":    createInstallRequest(c, "", "https://repo.example/app.jar", true).URL.Path,
+		"/server:app/install": createInstallRequest(c, jar, "", true, false).URL.Path,
+		"/server:app/pull":    createInstallRequest(c, "", "https://repo.example/app.jar", true, false).URL.Path,
 		"/server:app/start":   createStartRequest(c, "com.enonic.app.superhero", true).URL.Path,
 		"/server:app/stop":    createStopRequest(c, "com.enonic.app.superhero", true).URL.Path,
 		"/app/start":          createStartRequest(c, "com.enonic.app.superhero", false).URL.Path,
@@ -79,7 +79,7 @@ func TestInstallSendsTheChecksum(t *testing.T) {
 				t.Fatal(err)
 			}
 			var params map[string]string
-			if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server).Body).Decode(&params); err != nil {
+			if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", server, false).Body).Decode(&params); err != nil {
 				t.Fatal(err)
 			}
 			if got, ok := params["sha512"]; params["URL"] != "https://repo.example/app.jar" || !ok || got != sha {
@@ -93,7 +93,7 @@ func TestInstallWithoutChecksumSendsNone(t *testing.T) {
 	isolateEnonicHome(t)
 	c := installContext(t, "--url", "https://repo.example/app.jar")
 	var params map[string]string
-	if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", true).Body).Decode(&params); err != nil {
+	if err := json.NewDecoder(createInstallRequest(c, "", "https://repo.example/app.jar", true, false).Body).Decode(&params); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := params["sha512"]; ok {

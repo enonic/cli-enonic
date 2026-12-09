@@ -145,7 +145,7 @@ Options:
 |destination folder name. Defaults to last word of the project name, i.e. `myapp`
 
 |`-v, --ver, --version`
-|version number to assign to new project. Default value `1.0.0-SNAPSHOT`
+|version number to assign to new project. Default value `1.0.0-SNAPSHOT`. For a <<schema-applications, schema application>> it is written to `enonic.yaml` as `version`
 
 |`-s, --sandbox`
 |sandbox name to link project to
@@ -335,11 +335,16 @@ include::.snippets.adoc[tag=credentials-flags]
 |`--skip-start`
 |don't ask to start the sandbox linked to a <<schema-applications, schema application>> before installing
 
+|`--overwrite`
+|install over a codeless application, or over an application whose schema was modified after it was installed, without asking (see <<xp#_install, app install>>)
+
 |`-f, --force`
 |accept default answers to all prompts and run non-interactively
 |===
 
 IMPORTANT: Enonic XP instance must be running when executing this command! The exception is a <<schema-applications, schema application>> with a linked sandbox: CLI offers to start the sandbox first.
+
+NOTE: Installing a <<schema-applications, schema application>> a second time replaces the descriptor and schema persisted by the first installation, so XP asks for confirmation (the same applies to any application whose schema was modified through the schema API after it was installed). CLI prompts before installing over it; pass `--overwrite` to skip the prompt, e.g. in scripts, where `-f` alone refuses the installation.
 
 include::.snippets.adoc[tag=credentials-flags-notes]
 
@@ -364,7 +369,7 @@ myapp/
         └── article/
             └── article.yaml
 ----
-<1> Application descriptor. `name` is required and must be a valid application name: segments of letters, digits and underscores separated by periods, max 63 characters (e.g. `com.example.myapp`).
+<1> Application descriptor. The jar of a schema application carries no `META-INF/MANIFEST.MF`, so the descriptor declares what the manifest of a Gradle built application does. `name` is required and must be a valid application name: segments of letters, digits and underscores separated by periods, max 63 characters (e.g. `com.example.myapp`). `version` is required and must be a semantic version (https://semver.org): `major.minor.patch[-prerelease][+build]`, e.g. `1.0.0` or `1.0.0-SNAPSHOT`. XP converts it to the bundle version it reports (`1.0.0.SNAPSHOT`); the OSGi form itself and short forms like `1.0` are rejected. `minSystemVersion` (inclusive) and `maxSystemVersion` (exclusive) optionally declare the range of XP versions the application runs on, in the same format; without them XP applies no range.
 <2> Application icon (optional).
 <3> CMS descriptor, required. An application shipping `cms/cms.yaml` (or `cms/cms.yml`) is treated by XP as the owner of its schema.
 
@@ -372,22 +377,25 @@ myapp/
 ----
 kind: "Application"
 name: "com.example.myapp"
+version: "1.0.0"
+minSystemVersion: "8.1.0"
+maxSystemVersion: "9.0.0"
 title: "My Application"
 description: "Schema Application Starter"
 vendorName: "Enonic AS"
 vendorUrl: "https://enonic.com"
 ----
 
-Only the fields accepted by XP are allowed in the descriptor (`kind`, `name`, `title`, `description`, `vendorName`, `vendorUrl`, `url`, `config`); unknown fields are reported as an error.
+Only the fields accepted by XP are allowed in the descriptor (`kind`, `name`, `version`, `minSystemVersion`, `maxSystemVersion`, `title`, `description`, `vendorName`, `vendorUrl`, `url`, `config`); unknown fields are reported as an error.
 
 `enonic project install` for a schema application:
 
-. Checks the project: `name` in `enonic.yaml` must be present and valid, and `cms/cms.yaml` (or `cms/cms.yml`) must exist. Otherwise the command fails with an error; nothing is prompted or generated.
-. Packs `enonic.yaml` (or `enonic.yml`), `enonic.svg` (when present) and the `cms/` folder into the root of `build/libs/<short name>.jar`, where the short name is the last segment of the application name (e.g. `myapp.jar` for `com.example.myapp`). Only `.yaml`, `.yml` and `.svg` files are packaged: from `cms/` other files (e.g. `.gitkeep`, `README.md`, `.png`) are skipped, and folders that contain no packaged file are not included, so the jar has no empty folders. No other files of the project are included.
-. Generates `META-INF/MANIFEST.MF` with `Bundle-SymbolicName` set to the `name` from the descriptor (XP requires them to match), `X-System-Version: [8.1,9)` and `Bundle-Name`/`X-Vendor-Name`/`X-Vendor-Url`/`X-Application-Url` taken from the descriptor. Schema applications have no version, so `Bundle-Version` is not written (OSGi and XP default to `0.0.0`).
-. Installs the jar over HTTP. If a sandbox is linked to the project, it is started in detached mode first (unless `--skip-start` is given or it is already running) and CLI waits for XP to become ready. Without a linked sandbox the application is installed to the active remote (see `enonic remote`; by default `http://localhost:4848`), so any running XP instance can be used — a sandbox is not required for schema applications. Use `enonic project sandbox <name>` to link one.
+. Checks the project: `name` and `version` in `enonic.yaml` must be present and valid, `minSystemVersion`/`maxSystemVersion` must be valid versions when declared (and the range must not be empty), and `cms/cms.yaml` (or `cms/cms.yml`) must exist. Otherwise the command fails with an error; nothing is prompted or generated.
+. Packs `enonic.yaml` (or `enonic.yml`), `enonic.svg` (when present) and the `cms/` folder into the root of `build/libs/<short name>-<version>.jar`, where the short name is the last segment of the application name (e.g. `myapp-1.0.0.jar` for `com.example.myapp` version `1.0.0`). From `cms/` only the resources XP serves for a schema application are packaged: `cms/cms.yaml` (or `.yml`), `cms/style/style.yaml`, descriptors below `cms/content-types/`, `cms/form-fragments/`, `cms/mixins/`, `cms/parts/`, `cms/layouts/`, `cms/pages/` and `cms/macros/` (flat, `cms/parts/hero.yaml`, or in a folder named after the descriptor, `cms/parts/hero/hero.yaml`), `.svg`/`.png` icons next to them (content types, form fragments, mixins, parts and macros only) and `cms/i18n/phrases/*.properties`. Any other file under `cms/` (e.g. `.gitkeep`, `README.md`, a `.yaml` outside a schema folder) is skipped with a notice, and folders that contain no packaged file are not included, so the jar has no empty folders. No other files of the project are included.
+. Writes no `META-INF/MANIFEST.MF`. XP installs a jar without a manifest as a *codeless application*: it reads `name`, `version`, `minSystemVersion`/`maxSystemVersion`, `title` and `vendorName` from `enonic.yaml`, persists the descriptor, the icon and the schema as nodes and installs no bundle. Such an application is always started (it can neither be started nor stopped), its descriptor can be edited through the application descriptor service, and XP rejects the jar if the descriptor declares no `name` or `version` or if the jar ships any file that is not a schema resource.
+. Installs the jar over HTTP. If a sandbox is linked to the project, it is started in detached mode first (unless `--skip-start` is given or it is already running) and CLI waits for XP to become ready. Without a linked sandbox the application is installed to the active remote (see `enonic remote`; by default `http://localhost:4848`), so any running XP instance can be used — a sandbox is not required for schema applications. Use `enonic project sandbox <name>` to link one. Installing over an already installed schema application is confirmed first, or done without asking with `--overwrite`.
 
-`enonic project create` adjusts its wizard for schema applications: the application name given to the wizard is written to `enonic.yaml` as `name` (instead of `gradle.properties`), the project version prompt is skipped (schema applications are always installed with version `0.0.0`, the `--version` parameter is ignored), and the sandbox selection offers a `Don't use a sandbox` option, so the project can be created without one. Since the project type is only known after the repository is cloned, the version prompt for Gradle based projects is shown after the `Initializing project...` step.
+`enonic project create` adjusts its wizard for schema applications: the application name and the project version given to the wizard are written to `enonic.yaml` as `name` and `version` (instead of `gradle.properties`), and the sandbox selection offers a `Don't use a sandbox` option, so the project can be created without one. The version is written as a full semantic version, the format XP expects: `1.0.0-SNAPSHOT` is kept, a short `1.0` becomes `1.0.0`. Since the project type is only known after the repository is cloned, the version prompt is shown after the `Initializing project...` step.
 
 NOTE: Gradle based commands (`build`, `clean`, `test`, `gradle`, `dev`, `deploy`) are not available for schema applications.
 

@@ -64,6 +64,9 @@ description:
   text: "Desc"
   i18n: "app.description"
 vendorName: "Enonic AS"
+version: "1.0.0-SNAPSHOT"
+minSystemVersion: "8.1.0"
+maxSystemVersion: "9.0.0"
 config:
   key: "value"
 `})
@@ -73,7 +76,8 @@ config:
 	}
 	if descriptor.Name != "com.example.myapp" || descriptor.Title.Text != "My App" ||
 		descriptor.Description.Text != "Desc" || descriptor.Description.I18n != "app.description" ||
-		descriptor.VendorName != "Enonic AS" || descriptor.Config == nil {
+		descriptor.VendorName != "Enonic AS" || descriptor.Config == nil ||
+		descriptor.Version != "1.0.0-SNAPSHOT" || descriptor.MinSystemVersion != "8.1.0" || descriptor.MaxSystemVersion != "9.0.0" {
 		t.Errorf("unexpected descriptor %+v", descriptor)
 	}
 
@@ -140,5 +144,72 @@ func TestReadProjectDistroVersion_SchemaProject(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"enonic.yaml": "kind: \"Application\"\n"})
 	if got := ReadProjectDistroVersion(dir); got != SCHEMA_APP_XP_VERSION {
 		t.Errorf("expected %s, got %s", SCHEMA_APP_XP_VERSION, got)
+	}
+}
+
+func TestIsSchemaResourcePath(t *testing.T) {
+	cases := map[string]bool{
+		// application descriptor and icon, current and legacy names
+		"enonic.yaml":      true,
+		"enonic.yml":       true,
+		"enonic.svg":       true,
+		"application.yaml": true,
+		"application.yml":  true,
+		"application.svg":  true,
+		"enonic.png":       false,
+		"other.yaml":       false,
+		// cms and style descriptors
+		"cms/cms.yaml":         true,
+		"cms/cms.yml":          true,
+		"cms/style/style.yaml": true,
+		"cms/style/style.yml":  true,
+		"cms/style.yaml":       false,
+		"cms/README.yaml":      false,
+		"cms/notes.yml":        false,
+		// schema descriptors, flat and legacy folder structure
+		"cms/content-types/article.yaml":         true,
+		"cms/content-types/article/article.yaml": true,
+		"cms/content-types/article/article.yml":  true,
+		"cms/form-fragments/address.yaml":        true,
+		"cms/mixins/seo.yaml":                    true,
+		"cms/parts/hero.yaml":                    true,
+		"cms/layouts/two-column/two-column.yaml": true,
+		"cms/pages/default.yaml":                 true,
+		"cms/macros/youtube.yaml":                true,
+		"cms/content-types/article/other.yaml":   false, // the file is not named after its folder
+		"cms/content-types/a/b/c.yaml":           false, // too deep
+		"cms/x-data/extra.yaml":                  false, // unknown kind
+		"cms/content-types/article.yaml.bak":     false,
+		"cms/content-types/article/article.json": false,
+		"cms/content-types/.yaml":                false,
+		"cms/content-types/article/article.YAML": false, // XP matches case-sensitively
+		// schema icons
+		"cms/content-types/article.svg":         true,
+		"cms/content-types/article/article.png": true,
+		"cms/form-fragments/address.png":        true,
+		"cms/mixins/seo.svg":                    true,
+		"cms/parts/hero.png":                    true,
+		"cms/macros/youtube.svg":                true,
+		"cms/layouts/two-column.svg":            false, // layouts and pages have no icons
+		"cms/pages/default/default.svg":         false,
+		"cms/content-types/article/icon.png":    false,
+		"cms/content-types/article/article.jpg": false,
+		// phrases
+		"cms/i18n/phrases/phrases.properties":     true,
+		"cms/i18n/phrases/phrases_en.properties":  true,
+		"cms/i18n/phrases.properties":             false,
+		"cms/i18n/phrases/sub/phrases.properties": false,
+		"cms/i18n/phrases/phrases.yaml":           false,
+		// nothing else
+		"cms/.gitkeep":                    false,
+		"cms/site.json":                   false,
+		"README.md":                       false,
+		"META-INF/MANIFEST.MF":            false,
+		"src/main/resources/cms/cms.yaml": false,
+	}
+	for path, want := range cases {
+		if got := IsSchemaResourcePath(path); got != want {
+			t.Errorf("IsSchemaResourcePath(%q) = %v, want %v", path, got, want)
+		}
 	}
 }
