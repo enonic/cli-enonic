@@ -48,6 +48,52 @@ jobs:
             index.js
           retention-days: 1
 
+  cli-test:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download Enonic CLI binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: Enonic CLI binaries
+          path: dist/
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Make the binary executable
+        run: chmod +x dist/enonic_linux_amd64_v1/enonic
+
+      - name: Run CLI Tests
+        run: node testing/run-tests.cjs
+        env:
+          ENONIC_TEST_BINARY: dist/enonic_linux_amd64_v1/enonic
+
+      - name: Slack Notification
+        uses: rtCamp/action-slack-notify@v2
+        if: failure()
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+          SLACK_CHANNEL: notif-build-tests
+          SLACK_USERNAME: GitHub Actions
+          SLACK_TITLE: GitHub Action Failure in Enonic CLI tests
+          SLACK_MESSAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SLACK_ICON: https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png
+          SLACK_COLOR: ${{ job.status }}
+
+      - name: Upload the HTML report
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cli-test-report
+          path: testing/build/reports
+
   verify:
     needs: build
     runs-on: ${{ matrix.os }}
