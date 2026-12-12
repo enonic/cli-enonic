@@ -105,8 +105,9 @@ module.exports = async function* htmlReporter(source) {
             continue;
         }
         const file = data.file ? path.relative(process.cwd(), data.file) : '(unknown file)';
-        // with process isolation node also reports every spec file as a test of its own
-        if (data.nesting === 0 && data.file && data.name === data.file) {
+        // with process isolation node may report a spec file as a test of its own; a failed one
+        // (the spec crashed while loading) has to stay visible
+        if (type === 'test:pass' && data.nesting === 0 && data.file && data.name === data.file) {
             continue;
         }
         const stack = pending.get(file) || [];
@@ -119,17 +120,21 @@ module.exports = async function* htmlReporter(source) {
         }
         const status = statusOf(type, data);
         const isLeaf = children.length === 0;
-        if (isLeaf) {
+        const cause = data.details?.error?.cause ?? data.details?.error;
+        // a parent that fails only because a subtest did adds nothing: the subtest carries the real error.
+        // A parent failing on its own (a hook or cleanup threw) is a failure in its own right.
+        const aggregatesSubtests = !isLeaf && status === 'failed' &&
+            data.details?.error?.failureType === 'subtestsFailed';
+        const ownFailure = status === 'failed' && !aggregatesSubtests;
+        if (isLeaf || ownFailure) {
             counts[status]++;
         }
-        const cause = data.details?.error?.cause ?? data.details?.error;
         const test = {
             name: data.name,
             nesting: data.nesting,
             status,
             duration: data.details?.duration_ms ?? 0,
-            // a parent only fails because a subtest did; the subtest carries the real error
-            error: status === 'failed' && cause && isLeaf ? inspect(cause, { colors: false, depth: 4 }) : '',
+            error: ownFailure && cause ? inspect(cause, { colors: false, depth: 4 }) : '',
             children,
         };
         if (data.nesting === 0) {
