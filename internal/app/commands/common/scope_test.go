@@ -12,15 +12,15 @@ func TestNormalizeScope(t *testing.T) {
 	for given, want := range map[string]string{
 		"":                           "",
 		"global.read":                "global.read",
-		"content.read repo":          "content.read repo",
-		"content.read,repo":          "content.read repo",
-		" content.read , repo  repo": "content.read repo",
+		"cms.read repo":          "cms.read repo",
+		"cms.read,repo":          "cms.read repo",
+		" cms.read , repo  repo": "cms.read repo",
 	} {
 		if got := NormalizeScope(given); got != want {
 			t.Errorf("NormalizeScope(%q) = %q, want %q", given, got, want)
 		}
 	}
-	if got := NormalizeScope("content.read", "repo content.read"); got != "content.read repo" {
+	if got := NormalizeScope("cms.read", "repo cms.read"); got != "cms.read repo" {
 		t.Errorf("unexpected union %q", got)
 	}
 }
@@ -46,7 +46,7 @@ func TestDeviceLoginAsksForTheScopeAndKeepsWhatWasGranted(t *testing.T) {
 			switch r.Form.Get("grant_type") {
 			case DEVICE_CODE_GRANT_TYPE:
 				jsonResponse(w, 200, map[string]interface{}{"access_token": "at1", "refresh_token": "rt1", "expires_in": 3600,
-					"scope": "content.read"})
+					"scope": "cms.read"})
 			default:
 				jsonResponse(w, 200, map[string]interface{}{"access_token": "at2", "expires_in": 3600})
 			}
@@ -54,20 +54,20 @@ func TestDeviceLoginAsksForTheScopeAndKeepsWhatWasGranted(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoints := &OAuthEndpoints{DeviceAuthorization: server.URL + "/device/code", Token: server.URL + "/token",
-		Scope: "content.read repo"}
+		Scope: "cms.read repo"}
 
 	code, err := StartDeviceLogin(http.DefaultClient, endpoints)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if asked != "content.read repo" {
+	if asked != "cms.read repo" {
 		t.Fatalf("asked for scope %q", asked)
 	}
 	token, err := PollDeviceLogin(http.DefaultClient, endpoints, code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if token.Scope != "content.read" {
+	if token.Scope != "cms.read" {
 		t.Fatalf("the user kept one scope, the login has %q", token.Scope)
 	}
 
@@ -75,7 +75,7 @@ func TestDeviceLoginAsksForTheScopeAndKeepsWhatWasGranted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refreshed.Scope != "content.read" {
+	if refreshed.Scope != "cms.read" {
 		t.Fatalf("a refresh that names no scope keeps the login's, got %q", refreshed.Scope)
 	}
 }
@@ -107,7 +107,7 @@ func TestMissingScope(t *testing.T) {
 }
 
 func TestLoginWithScopeHintAddsToALoginWhoseScopesAreKnown(t *testing.T) {
-	if got := loginWithScopeHint(nil, "content.read", "repo"); got != `enonic login --add-scope "repo"` {
+	if got := loginWithScopeHint(nil, "cms.read", "repo"); got != `enonic login --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 	if got := loginWithScopeHint(nil, "", "repo"); got != `enonic login --scope "repo"` {
@@ -117,7 +117,7 @@ func TestLoginWithScopeHintAddsToALoginWhoseScopesAreKnown(t *testing.T) {
 
 func TestLoginWithScopeHintNamesTheEnvironmentChosenWithTheFlag(t *testing.T) {
 	flagged := &remote.RemoteData{Name: "prod", Source: remote.SOURCE_FLAG}
-	if got := loginWithScopeHint(flagged, "content.read", "repo"); got != `enonic login --env prod --add-scope "repo"` {
+	if got := loginWithScopeHint(flagged, "cms.read", "repo"); got != `enonic login --env prod --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 	active := &remote.RemoteData{Name: "stage", Source: "enonic env use"}
@@ -141,15 +141,15 @@ func TestScopeWithAddedIsTheLoginsScopesAndTheNewOnes(t *testing.T) {
 		t.Fatalf("a login of unknown scopes: %v", err)
 	}
 
-	token.Scope = "content.read app.read"
+	token.Scope = "cms.read app.read"
 	if err := SaveAccessToken(target, token); err != nil {
 		t.Fatal(err)
 	}
-	scope, err := ScopeWithAdded(target, "content,app.read")
+	scope, err := ScopeWithAdded(target, "cms,app.read")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scope != "content.read app.read content" {
+	if scope != "cms.read app.read cms" {
 		t.Errorf("unexpected scope %q", scope)
 	}
 }
@@ -282,18 +282,18 @@ func TestScopesAShellWouldActOnAreLeftOut(t *testing.T) {
 	if got := MissingScope(res); got != "" {
 		t.Errorf("MissingScope = %q", got)
 	}
-	if got := loginWithScopeHint(nil, "content.read", "repo `id` a;b a\"b"); got != `enonic login --add-scope "repo"` {
+	if got := loginWithScopeHint(nil, "cms.read", "repo `id` a;b a\"b"); got != `enonic login --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 }
 
 func TestLoginThatIsToldNoScopeHasTheScopesItAskedFor(t *testing.T) {
-	endpoints := &OAuthEndpoints{Token: "https://xp/token", Scope: "content.read"}
+	endpoints := &OAuthEndpoints{Token: "https://xp/token", Scope: "cms.read"}
 	token, err := newLoginToken(endpoints, &tokenResponse{AccessToken: "at"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if token.Scope != "content.read" {
+	if token.Scope != "cms.read" {
 		t.Errorf("unexpected scope %q", token.Scope)
 	}
 	token, _ = newLoginToken(&OAuthEndpoints{Token: "https://xp/token"}, &tokenResponse{AccessToken: "at"})
