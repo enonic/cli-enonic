@@ -1090,7 +1090,7 @@ func TestScopeHintForABoundLoginAsksForABoundLogin(t *testing.T) {
 	if err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at")); err != nil {
 		t.Fatal(err)
 	}
-	if got := loginWithScopeHint(target, "read:content", "repo"); got != `enonic login --env prod --dpop --add-scope "repo"` {
+	if got := loginWithScopeHint(target, "content.read", "repo"); got != `enonic login --env prod --dpop --add-scope "repo"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 }

@@ -434,23 +434,23 @@ func TestLoginAgainEndsTheLoginItReplaces(t *testing.T) {
 	xp := newFakeXp(t)
 	run := loginApp(t, xp)
 
-	if err := run("login", "--scope", "read:content"); err != nil {
+	if err := run("login", "--scope", "content.read"); err != nil {
 		t.Fatal(err)
 	}
 	if len(xp.revoked) != 0 {
 		t.Fatalf("a first login replaces nothing, revoked %v", xp.revoked)
 	}
-	if err := run("login", "--add-scope", "repo,read:content"); err != nil {
+	if err := run("login", "--add-scope", "repo,content.read"); err != nil {
 		t.Fatal(err)
 	}
-	if got := xp.askedScopes; len(got) != 2 || got[0] != "read:content" || got[1] != "read:content repo" {
+	if got := xp.askedScopes; len(got) != 2 || got[0] != "content.read" || got[1] != "content.read repo" {
 		t.Fatalf("asked for scopes %q", got)
 	}
 	if len(xp.revoked) != 1 || xp.revoked[0].Get("token") != "rt1" || xp.revoked[0].Get("client_id") != common.CLI_CLIENT_ID {
 		t.Fatalf("revoked %v", xp.revoked)
 	}
 	stored := common.StoredAccessToken(remote.GetActiveRemote())
-	if stored == nil || stored.RefreshToken != "rt2" || stored.Scope != "read:content repo" {
+	if stored == nil || stored.RefreshToken != "rt2" || stored.Scope != "content.read repo" {
 		t.Fatalf("stored login %+v", stored)
 	}
 
@@ -504,7 +504,7 @@ func TestAddScopeNeedsALoginAndExcludesScope(t *testing.T) {
 	xp := newFakeXp(t)
 	run := loginApp(t, xp)
 
-	err := run("login", "--scope", "read:content", "--add-scope", "repo")
+	err := run("login", "--scope", "content.read", "--add-scope", "repo")
 	if err == nil || !strings.Contains(err.Error(), "not both") {
 		t.Fatalf("--scope with --add-scope: %v", err)
 	}
