@@ -11,7 +11,7 @@ import (
 func TestNormalizeScope(t *testing.T) {
 	for given, want := range map[string]string{
 		"":                           "",
-		"global.read":                  "global.read",
+		"global.read":                "global.read",
 		"content.read repo":          "content.read repo",
 		"content.read,repo":          "content.read repo",
 		" content.read , repo  repo": "content.read repo",
