@@ -51,7 +51,7 @@ var Login = cli.Command{
 		},
 		cli.StringFlag{
 			Name: "scope, s",
-			Usage: "Scopes to ask for, separated by spaces or commas, e.g. 'global.read' or 'content.read app'. " +
+			Usage: "Scopes to ask for, separated by spaces or commas, e.g. 'global.read' or 'content.read app.read'. " +
 				"Default is '" + common.CLI_SCOPE + "', which every operation accepts",
 		},
 		cli.StringFlag{

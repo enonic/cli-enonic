@@ -141,15 +141,15 @@ func TestScopeWithAddedIsTheLoginsScopesAndTheNewOnes(t *testing.T) {
 		t.Fatalf("a login of unknown scopes: %v", err)
 	}
 
-	token.Scope = "content.read app"
+	token.Scope = "content.read app.read"
 	if err := SaveAccessToken(target, token); err != nil {
 		t.Fatal(err)
 	}
-	scope, err := ScopeWithAdded(target, "repo,app")
+	scope, err := ScopeWithAdded(target, "content,app.read")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scope != "content.read app repo" {
+	if scope != "content.read app.read content" {
 		t.Errorf("unexpected scope %q", scope)
 	}
 }
