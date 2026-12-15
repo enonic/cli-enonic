@@ -42,6 +42,20 @@ func setTarget(values url.Values, resource, audience string) {
 	}
 }
 
+// UseTarget takes the client id and the audience the target's environment keeps. CLI_CLIENT_ID_ENV_VAR and
+// CLI_AUDIENCE_ENV_VAR come first when set
+func (e *OAuthEndpoints) UseTarget(target *remote.RemoteData) {
+	if target == nil {
+		return
+	}
+	if target.ClientId != "" && strings.TrimSpace(os.Getenv(CLI_CLIENT_ID_ENV_VAR)) == "" {
+		e.ClientId = target.ClientId
+	}
+	if target.Audience != "" && cliAudience() == "" {
+		e.Audience = target.Audience
+	}
+}
+
 func cliClientId() string {
 	if id := strings.TrimSpace(os.Getenv(CLI_CLIENT_ID_ENV_VAR)); id != "" {
 		return id

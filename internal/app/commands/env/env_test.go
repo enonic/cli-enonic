@@ -208,3 +208,50 @@ func TestEnvAddRefusesSharedLogin(t *testing.T) {
 		t.Fatal("expected an error for a name sharing a login")
 	}
 }
+
+func TestEnvLoginSettings(t *testing.T) {
+	setup(t)
+	if err := run(t, "add", "prod", "https://prod.example", "--client-id", "auth0-client", "--audience", "https://api.example"); err != nil {
+		t.Fatal(err)
+	}
+	target, err := remote.EnvTarget("prod", "")
+	if err != nil || target.ClientId != "auth0-client" || target.Audience != "https://api.example" {
+		t.Fatalf("after add: %+v %v", target, err)
+	}
+
+	if err := run(t, "set", "prod", "--client-id", "other-client"); err != nil {
+		t.Fatal(err)
+	}
+	target, _ = remote.EnvTarget("prod", "")
+	if target.ClientId != "other-client" || target.Audience != "https://api.example" || target.Url.String() != "https://prod.example" {
+		t.Fatalf("after set: %+v", target)
+	}
+
+	if err := run(t, "set", "prod", "--client-id", "", "--audience", ""); err != nil {
+		t.Fatal(err)
+	}
+	target, _ = remote.EnvTarget("prod", "")
+	if target.ClientId != "" || target.Audience != "" {
+		t.Fatalf("after clearing: %+v", target)
+	}
+	text, _ := os.ReadFile(remote.EnvironmentsFile())
+	if strings.Contains(string(text), "clientId") || strings.Contains(string(text), "audience") {
+		t.Fatalf("cleared settings left in the file:\n%s", text)
+	}
+
+	for _, args := range [][]string{
+		{"add", "stage", "https://stage.example", "--client-id", "two words"},
+		{"add", "stage", "https://stage.example", "--audience", ""},
+		{"set", "prod", "--audience", "two words"},
+		{"set", "prod"},
+		{"set", "nope", "--client-id", "x"},
+		{"set", "local", "--client-id", "x"},
+	} {
+		if err := run(t, args...); err == nil {
+			t.Fatalf("%v: expected an error", args)
+		}
+	}
+	if _, err := remote.EnvTarget("stage", ""); err == nil {
+		t.Fatal("a refused environment was saved")
+	}
+}

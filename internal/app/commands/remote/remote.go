@@ -77,6 +77,10 @@ type RemoteData struct {
 	// Source is what selected the target with beta: "--env", "ENONIC_CLI_ENV", "ENONIC_CLI_REMOTE_URL",
 	// "enonic env use" or "default"
 	Source string
+	// ClientId is the client id the environment logs in with, empty for the CLI's own
+	ClientId string
+	// Audience is what the environment's login asks a token for as `audience`, empty to ask with `resource`
+	Audience string
 }
 
 type RemotesData struct {

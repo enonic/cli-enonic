@@ -36,6 +36,15 @@ func IsCloudEnvName(name string) bool {
 type Environment struct {
 	Url   *MarshalledUrl `toml:"url"`
 	Proxy *MarshalledUrl `toml:"proxy,omitempty"`
+	// ClientId is the client id 'enonic login' uses for the environment, empty for the CLI's own
+	ClientId string `toml:"clientId,omitempty"`
+	// Audience is what 'enonic login' asks a token for as `audience`, empty to ask with `resource`
+	Audience string `toml:"audience,omitempty"`
+}
+
+// ValidLoginSetting reports whether a client id or an audience can be kept: no spaces or control characters
+func ValidLoginSetting(value string) bool {
+	return value != "" && strings.IndexFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }) < 0
 }
 
 type EnvironmentsData struct {
@@ -133,6 +142,12 @@ func ReadEnvironments() (*EnvironmentsData, error) {
 		if env.Proxy != nil && !ValidEnvUrl(env.Proxy) {
 			return nil, fmt.Errorf("Invalid proxy for environment '%s' in %s", name, path)
 		}
+		if env.ClientId != "" && !ValidLoginSetting(env.ClientId) {
+			return nil, fmt.Errorf("Invalid client id for environment '%s' in %s", name, path)
+		}
+		if env.Audience != "" && !ValidLoginSetting(env.Audience) {
+			return nil, fmt.Errorf("Invalid audience for environment '%s' in %s", name, path)
+		}
 	}
 	if data.Active != "" && data.Active != LOCAL_ENV && !ValidEnvName(data.Active) {
 		return nil, fmt.Errorf("Invalid active environment '%s' in %s", data.Active, path)
@@ -193,12 +208,14 @@ func envTargetIn(data *EnvironmentsData, name, source string) (*RemoteData, erro
 	}
 	envUrl := *env.Url
 	return &RemoteData{
-		Url:    &envUrl,
-		User:   os.Getenv(CLI_REMOTE_USER),
-		Pass:   os.Getenv(CLI_REMOTE_PASS),
-		Proxy:  proxy,
-		Name:   name,
-		Source: source,
+		Url:      &envUrl,
+		User:     os.Getenv(CLI_REMOTE_USER),
+		Pass:     os.Getenv(CLI_REMOTE_PASS),
+		Proxy:    proxy,
+		Name:     name,
+		Source:   source,
+		ClientId: env.ClientId,
+		Audience: env.Audience,
 	}, nil
 }
 

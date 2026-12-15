@@ -18,6 +18,7 @@ var out io.Writer = os.Stdout
 func All() []cli.Command {
 	return []cli.Command{
 		Add,
+		Set,
 		List,
 		Use,
 		Current,
@@ -70,6 +71,16 @@ var Add = cli.Command{
 		cli.StringFlag{
 			Name:  "proxy",
 			Usage: "Proxy url for requests to the environment. ENONIC_CLI_HTTP_PROXY overrides it",
+		},
+		cli.StringFlag{
+			Name: "client-id",
+			Usage: "Client id 'enonic login' uses for the environment, for an authorization server where the CLI is " +
+				"registered under an id of that server's choosing. " + common.CLI_CLIENT_ID_ENV_VAR + " overrides it",
+		},
+		cli.StringFlag{
+			Name: "audience",
+			Usage: "API 'enonic login' asks a token for as 'audience', for an authorization server that takes it in " +
+				"place of 'resource'. " + common.CLI_AUDIENCE_ENV_VAR + " overrides it",
 		},
 		cli.BoolFlag{
 			Name:  "no-use",
@@ -138,12 +149,77 @@ func addEnv(c *cli.Context, name, rawUrl string) error {
 			return err
 		}
 	}
+	if c.IsSet("client-id") {
+		if env.ClientId = strings.TrimSpace(c.String("client-id")); !remote.ValidLoginSetting(env.ClientId) {
+			return exitErrorf("Invalid client id '%s'. It must not be empty or hold spaces.", c.String("client-id"))
+		}
+	}
+	if c.IsSet("audience") {
+		if env.Audience = strings.TrimSpace(c.String("audience")); !remote.ValidLoginSetting(env.Audience) {
+			return exitErrorf("Invalid audience '%s'. It must not be empty or hold spaces.", c.String("audience"))
+		}
+	}
 	data.Environments[name] = env
 	if err := remote.WriteEnvironments(data); err != nil {
 		return exitErrorf("Could not save %s: %v", remote.EnvironmentsFile(), err)
 	}
 	fmt.Fprintf(os.Stderr, "Added environment '%s' (%s)\n", name, envUrl.String())
 	return nil
+}
+
+var Set = cli.Command{
+	Name:      "set",
+	Usage:     "Change how 'enonic login' logs in to an environment",
+	ArgsUsage: "<name>",
+	Description: "An empty value removes the setting: --client-id \"\" logs in with the CLI's own client id again. " +
+		"A login made before the change stays as it is until the next 'enonic login'.",
+	Flags: []cli.Flag{
+		cli.StringFlag{
+			Name:  "client-id",
+			Usage: "Client id 'enonic login' uses for the environment. " + common.CLI_CLIENT_ID_ENV_VAR + " overrides it",
+		},
+		cli.StringFlag{
+			Name: "audience",
+			Usage: "API 'enonic login' asks a token for as 'audience', in place of 'resource'. " +
+				common.CLI_AUDIENCE_ENV_VAR + " overrides it",
+		},
+	},
+	Action: func(c *cli.Context) error {
+		if err := expectArgs(c, 1); err != nil {
+			return err
+		}
+		name := c.Args().Get(0)
+		if !c.IsSet("client-id") && !c.IsSet("audience") {
+			return exitErrorf("Nothing to change. Give --client-id or --audience.")
+		}
+		data, err := readEnvironments()
+		if err != nil {
+			return err
+		}
+		env, exists := data.Environments[name]
+		if !exists {
+			if name == remote.LOCAL_ENV {
+				return exitErrorf("The '%s' environment has no settings.", remote.LOCAL_ENV)
+			}
+			return exitError(remote.UnknownEnvError(name))
+		}
+		if c.IsSet("client-id") {
+			if env.ClientId = strings.TrimSpace(c.String("client-id")); env.ClientId != "" && !remote.ValidLoginSetting(env.ClientId) {
+				return exitErrorf("Invalid client id '%s'. It must not hold spaces.", c.String("client-id"))
+			}
+		}
+		if c.IsSet("audience") {
+			if env.Audience = strings.TrimSpace(c.String("audience")); env.Audience != "" && !remote.ValidLoginSetting(env.Audience) {
+				return exitErrorf("Invalid audience '%s'. It must not hold spaces.", c.String("audience"))
+			}
+		}
+		data.Environments[name] = env
+		if err := remote.WriteEnvironments(data); err != nil {
+			return exitErrorf("Could not save %s: %v", remote.EnvironmentsFile(), err)
+		}
+		fmt.Fprintf(os.Stderr, "Changed environment '%s'\n", name)
+		return nil
+	},
 }
 
 var List = cli.Command{
