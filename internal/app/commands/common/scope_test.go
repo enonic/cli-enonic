@@ -11,7 +11,7 @@ import (
 func TestNormalizeScope(t *testing.T) {
 	for given, want := range map[string]string{
 		"":                       "",
-		"global.read":            "global.read",
+		"iam.read":            "iam.read",
 		"cms.read repo":          "cms.read repo",
 		"cms.read,repo":          "cms.read repo",
 		" cms.read , repo  repo": "cms.read repo",
@@ -29,7 +29,7 @@ func TestRequestedScopeDefaultsToEverything(t *testing.T) {
 	if got := (&OAuthEndpoints{}).RequestedScope(); got != CLI_SCOPE {
 		t.Errorf("unexpected default scope %q", got)
 	}
-	if got := (&OAuthEndpoints{Scope: "global.read"}).RequestedScope(); got != "global.read" {
+	if got := (&OAuthEndpoints{Scope: "iam.read"}).RequestedScope(); got != "iam.read" {
 		t.Errorf("unexpected scope %q", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestMissingScope(t *testing.T) {
 		want string
 	}{
 		"names the scope":      {response(403, `Bearer error="insufficient_scope", scope="repo"`), "repo"},
-		"several scopes":       {response(403, `Bearer error="insufficient_scope", scope="global.read repo"`), "global.read repo"},
+		"several scopes":       {response(403, `Bearer error="insufficient_scope", scope="iam.read repo"`), "iam.read repo"},
 		"among other schemes":  {response(403, `Basic realm="x"`, `Bearer error="insufficient_scope", scope="system"`), "system"},
 		"another error":        {response(403, `Bearer error="invalid_token", scope="repo"`), ""},
 		"no challenge":         {response(403), ""},
