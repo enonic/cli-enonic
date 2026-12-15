@@ -18,7 +18,7 @@ var out io.Writer = os.Stdout
 func All() []cli.Command {
 	return []cli.Command{
 		Add,
-		Set,
+		Update,
 		List,
 		Use,
 		Current,
@@ -167,8 +167,8 @@ func addEnv(c *cli.Context, name, rawUrl string) error {
 	return nil
 }
 
-var Set = cli.Command{
-	Name:      "set",
+var Update = cli.Command{
+	Name:      "update",
 	Usage:     "Change how 'enonic login' logs in to an environment",
 	ArgsUsage: "<name>",
 	Description: "An empty value removes the setting: --client-id \"\" logs in with the CLI's own client id again. " +

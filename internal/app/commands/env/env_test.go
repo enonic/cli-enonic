@@ -219,15 +219,15 @@ func TestEnvLoginSettings(t *testing.T) {
 		t.Fatalf("after add: %+v %v", target, err)
 	}
 
-	if err := run(t, "set", "prod", "--client-id", "other-client"); err != nil {
+	if err := run(t, "update", "prod", "--client-id", "other-client"); err != nil {
 		t.Fatal(err)
 	}
 	target, _ = remote.EnvTarget("prod", "")
 	if target.ClientId != "other-client" || target.Audience != "https://api.example" || target.Url.String() != "https://prod.example" {
-		t.Fatalf("after set: %+v", target)
+		t.Fatalf("after update: %+v", target)
 	}
 
-	if err := run(t, "set", "prod", "--client-id", "", "--audience", ""); err != nil {
+	if err := run(t, "update", "prod", "--client-id", "", "--audience", ""); err != nil {
 		t.Fatal(err)
 	}
 	target, _ = remote.EnvTarget("prod", "")
@@ -242,10 +242,10 @@ func TestEnvLoginSettings(t *testing.T) {
 	for _, args := range [][]string{
 		{"add", "stage", "https://stage.example", "--client-id", "two words"},
 		{"add", "stage", "https://stage.example", "--audience", ""},
-		{"set", "prod", "--audience", "two words"},
-		{"set", "prod"},
-		{"set", "nope", "--client-id", "x"},
-		{"set", "local", "--client-id", "x"},
+		{"update", "prod", "--audience", "two words"},
+		{"update", "prod"},
+		{"update", "nope", "--client-id", "x"},
+		{"update", "local", "--client-id", "x"},
 	} {
 		if err := run(t, args...); err == nil {
 			t.Fatalf("%v: expected an error", args)
