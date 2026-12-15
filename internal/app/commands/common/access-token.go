@@ -51,7 +51,7 @@ func cliClientId() string {
 
 // CLI_SCOPE is the scope the CLI asks for when 'enonic login' names none: XP's scope for everything, which its
 // management APIs accept for every operation
-const CLI_SCOPE = "full"
+const CLI_SCOPE = "global"
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
 // OAuthEndpoints are where device login runs and where its token is refreshed

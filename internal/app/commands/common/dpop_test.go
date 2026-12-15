@@ -1090,15 +1090,15 @@ func TestScopeHintForABoundLoginAsksForABoundLogin(t *testing.T) {
 	if err := SaveAccessToken(target, xp.boundLogin(newTestKey(t), "at")); err != nil {
 		t.Fatal(err)
 	}
-	if got := loginWithScopeHint(target, "read:content", "repo"); got != `enonic login --env prod --dpop --add-scope "repo"` {
+	if got := loginWithScopeHint(target, "cms.read", "app.read"); got != `enonic login --env prod --dpop --add-scope "app.read"` {
 		t.Errorf("unexpected hint %q", got)
 	}
 }
 
 func TestChallengesOfABoundLogin(t *testing.T) {
 	forbidden := &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}}
-	forbidden.Header.Add("WWW-Authenticate", `DPoP error="insufficient_scope", scope="repo", algs="ES256"`)
-	if got := MissingScope(forbidden); got != "repo" {
+	forbidden.Header.Add("WWW-Authenticate", `DPoP error="insufficient_scope", scope="app.read", algs="ES256"`)
+	if got := MissingScope(forbidden); got != "app.read" {
 		t.Errorf("missing scope %q", got)
 	}
 
