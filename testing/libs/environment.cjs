@@ -36,4 +36,4 @@ function logEnvironment() {
     }
 }
 
-module.exports = { onGithubActions, describeEnvironment, log, logEnvironment };
+module.exports = { log, logEnvironment };
