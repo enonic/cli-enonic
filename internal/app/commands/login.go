@@ -56,7 +56,7 @@ var Login = cli.Command{
 		},
 		cli.StringFlag{
 			Name: "add-scope",
-			Usage: "Scopes to add to the ones the login already has, separated by spaces or commas, e.g. 'repo'. " +
+			Usage: "Scopes to add to the ones the login already has, separated by spaces or commas, e.g. 'app.read'. " +
 				"Not with --scope",
 		},
 		cli.StringFlag{
