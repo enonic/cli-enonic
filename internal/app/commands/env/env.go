@@ -3,6 +3,7 @@ package env
 import (
 	"cli-enonic/internal/app/commands/common"
 	"cli-enonic/internal/app/commands/remote"
+	"cli-enonic/internal/app/util"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/urfave/cli"
+	"golang.org/x/term"
 )
 
 // out is where lists go, swapped in tests
@@ -234,12 +236,7 @@ var List = cli.Command{
 		if err != nil {
 			return err
 		}
-		names := make([]string, 0, len(data.Environments))
-		for name := range data.Environments {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		names = append([]string{remote.LOCAL_ENV}, names...)
+		names := envNames(data)
 
 		// a target that cannot be resolved, e.g. an unknown ENONIC_CLI_ENV, marks none
 		var activeName string
@@ -269,15 +266,77 @@ var List = cli.Command{
 }
 
 var Use = cli.Command{
-	Name:      "use",
-	Usage:     "Make an environment the active one",
-	ArgsUsage: "<name>",
+	Name:        "use",
+	Usage:       "Make an environment the active one",
+	ArgsUsage:   "[name]",
+	Description: "Without a name, asks which environment to use.",
 	Action: func(c *cli.Context) error {
+		if c.NArg() == 0 && isInteractive() {
+			name, err := selectEnv()
+			if err != nil {
+				return err
+			}
+			return useEnv(name)
+		}
 		if err := expectArgs(c, 1); err != nil {
 			return err
 		}
 		return useEnv(c.Args().First())
 	},
+}
+
+var isInteractive = func() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+var promptSelect = util.PromptSelect
+
+// envNames lists the local environment first, then the others by name
+func envNames(data *remote.EnvironmentsData) []string {
+	names := make([]string, 0, len(data.Environments))
+	for name := range data.Environments {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return append([]string{remote.LOCAL_ENV}, names...)
+}
+
+func selectEnv() (string, error) {
+	data, err := readEnvironments()
+	if err != nil {
+		return "", err
+	}
+	names := envNames(data)
+	active := data.Active
+	if _, exists := data.Environments[active]; !exists {
+		active = remote.LOCAL_ENV
+	}
+	width := 0
+	for _, name := range names {
+		width = max(width, len(name))
+	}
+	options := make([]string, len(names))
+	var activeOption string
+	for i, name := range names {
+		target, err := remote.EnvTarget(name, "")
+		if err != nil {
+			return "", exitError(err)
+		}
+		options[i] = fmt.Sprintf("%-*s  %s", width, name, target.Url.String())
+		if name == active {
+			activeOption = options[i]
+		}
+	}
+	_, index, err := promptSelect(&util.SelectOptions{
+		Message:  "Environment to use",
+		Options:  options,
+		Default:  activeOption,
+		PageSize: min(len(options), 10),
+	})
+	if err != nil {
+		return "", exitErrorf("Could not select an environment: %v", err)
+	}
+	return names[index], nil
 }
 
 func useEnv(name string) error {

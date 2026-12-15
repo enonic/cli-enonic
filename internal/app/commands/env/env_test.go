@@ -255,3 +255,37 @@ func TestEnvLoginSettings(t *testing.T) {
 		t.Fatal("a refused environment was saved")
 	}
 }
+
+func TestEnvUseAsksWhichOne(t *testing.T) {
+	buf := setup(t)
+	for _, args := range [][]string{{"add", "prod", "https://prod.example"}, {"add", "stage", "https://stage.example"}, {"use", "prod"}} {
+		if err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	var asked *util.SelectOptions
+	promptSelect = func(options *util.SelectOptions) (string, int, error) {
+		asked = options
+		return options.Options[2], 2, nil
+	}
+	terminal := isInteractive
+	isInteractive = func() bool { return true }
+	t.Cleanup(func() { promptSelect, isInteractive = util.PromptSelect, terminal })
+
+	if err := run(t, "use"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"local  http://localhost:4848", "prod   https://prod.example", "stage  https://stage.example"}
+	if strings.Join(asked.Options, "\n") != strings.Join(want, "\n") || asked.Default != want[1] {
+		t.Fatalf("asked %q, default %q", asked.Options, asked.Default)
+	}
+	if err := run(t, "current"); err != nil || buf.String() != "stage (https://stage.example), selected by enonic env use\n" {
+		t.Fatalf("current: %q %v", buf.String(), err)
+	}
+
+	isInteractive = func() bool { return false }
+	asked = nil
+	if err := run(t, "use"); err == nil || asked != nil {
+		t.Fatalf("expected an error without a terminal, got %v, asked %v", err, asked)
+	}
+}
