@@ -15,11 +15,14 @@ Use the following environment variables in your terminal to simplify the communi
 |Option
 |Description
 
+|`ENONIC_CLI_BETA`
+|Set to `true` to turn on the <<beta,beta features>>: environments, `enonic login`, `ENONIC_CLI_TOKEN` and XP's management APIs
+
 |`ENONIC_CLI_ENV`
-|Name of the <<environments,environment>> to run commands against, instead of the active one. `--env` overrides it
+|Name of the <<environments,environment>> to run commands against, instead of the active one. `--env` overrides it. Beta: needs `ENONIC_CLI_BETA=true`
 
 |`ENONIC_CLI_REMOTE_URL`
-|Management URL of an XP instance to run commands against, without adding it as an environment. `--env` and `ENONIC_CLI_ENV` override it. See <<environments>>
+|Management URL of an XP instance to run commands against. Default is `http://localhost:4848`. With <<beta,beta features>> on, `--env` and `ENONIC_CLI_ENV` override it. See <<environments>>
 
 |`ENONIC_CLI_REMOTE_USER`
 |User name for authentication in enonic XP
@@ -28,7 +31,7 @@ Use the following environment variables in your terminal to simplify the communi
 |User password for authentication in enonic XP
 
 |`ENONIC_CLI_HTTP_PROXY`
-|URL of proxy server to use. Overrides the proxy of the environment
+|URL of proxy server to use. Overrides the proxy of an <<environments,environment>>
 
 |`ENONIC_CLI_HOME_PATH`
 |Path to use for the relative home directory for the CLI (instead of the default `$HOME`, or the root directory of your system user). For example, by setting this to `/tmp` you'd have CLI create a folder called `/tmp/.enonic`, where the sandboxes and distros will live.
@@ -37,13 +40,19 @@ Use the following environment variables in your terminal to simplify the communi
 |Path to a service account key file (in JSON format). This flag will only work with XP 7.15 or later. A key file can be generated in the Users application for System ID Provider users (aka Service Accounts). If specified, the `--auth` (or `-a`) flag will be ignored.
 
 |`ENONIC_CLI_TOKEN`
-|A bearer token issued elsewhere that the ID provider of the management endpoint accepts, such as a GitHub Actions OIDC token (see <<github_actions>>). It is sent only to the management endpoint, as `Authorization: Bearer`. `--cred-file` (or `ENONIC_CLI_CRED_FILE`) and `--auth` take precedence over it. A refused token ends the command with an error; the CLI does not prompt for a password. Requires XP 8.2 or later
+|A bearer token issued elsewhere that the ID provider of the management endpoint accepts, such as a GitHub Actions OIDC token (see <<github_actions>>). It is sent only to the management endpoint, as `Authorization: Bearer`. `--cred-file` (or `ENONIC_CLI_CRED_FILE`) and `--auth` take precedence over it. A refused token ends the command with an error; the CLI does not prompt for a password. Requires XP 8.2 or later. Beta: needs `ENONIC_CLI_BETA=true`
 
 |`ENONIC_CLI_COMPAT`
-|XP version compatibility mode for every command, as with `--compat`, which overrides it. Set it to `8.1` for XP 8.0 and 8.1, or `7` for XP 7
+|XP version compatibility mode for every command, as with `--compat`, which overrides it. Set it to `8.1` for XP 8.0 and 8.1, or `7` for XP 7. Beta: needs `ENONIC_CLI_BETA=true`
 
 |`ENONIC_CLI_CLOUD_DOMAIN`
-|Domain of Enonic Cloud management hosts, used when an environment is added by its Enonic Cloud name. Default is `enonic.cloud`
+|Domain of Enonic Cloud management hosts, used when an environment is added by its Enonic Cloud name. Default is `enonic.cloud`. Beta: needs `ENONIC_CLI_BETA=true`
+
+|`ENONIC_CLI_CLIENT_ID`
+|Client ID to log in with at an authorization server that registers the CLI under an ID of its own, such as Auth0. Default is `enonic-cli`, which XP knows. Beta: needs `ENONIC_CLI_BETA=true`
+
+|`ENONIC_CLI_AUDIENCE`
+|Name of the API to ask a token for, sent to the authorization server as `audience`. Use it with an authorization server that takes `audience` and not the `resource` of RFC 8707, such as Auth0. Default is to send the management URL as `resource`. Beta: needs `ENONIC_CLI_BETA=true`
 
 |`ENONIC_CLI_CLIENT_KEY`
 |Path to the private key file for client certificate authentication. This option is used in conjunction with `--client-cert` to establish a mutual TLS (mTLS) session.
@@ -57,8 +66,23 @@ Use the following environment variables in your terminal to simplify the communi
 
 NOTE: Credentials passed via command line overrides the environment variables.
 
+[#beta]
+== Beta features
+
+The following are beta features. They are off unless `ENONIC_CLI_BETA=true` is set, and may change before they are released:
+
+* <<environments,Environments>>: the `enonic env` commands, the `--env` option and `ENONIC_CLI_ENV`
+* <<login,`enonic login` and `enonic logout`>>
+* `ENONIC_CLI_TOKEN`, see <<github_actions>>
+* XP's management APIs (`/server:<api>`, XP 8.2 and later) in place of the REST API, with `--compat 8.1` for XP 8.0 and 8.1, and `ENONIC_CLI_COMPAT`
+* `app list --all`
+
+With beta features on, the CLI does not store or send a session cookie: a password is sent with every request, and one typed at the prompt is asked once per command.
+
 [#environments]
 == Environments
+
+NOTE: Environments are a <<beta,beta feature>>. Set `ENONIC_CLI_BETA=true` to use them.
 
 An environment is a named XP instance that commands run against, with its management URL and, optionally, a proxy. Each environment keeps its own <<login,login>>, so you can switch between instances without logging in again.
 
@@ -143,7 +167,7 @@ Remove an environment and its login. The login is only forgotten, not revoked on
 [#login]
 == Login
 
-NOTE: `enonic login` is a beta feature for XP 8.2 and later. Set `ENONIC_CLI_BETA=true` to use it.
+NOTE: `enonic login` is a <<beta,beta feature>> for XP 8.2 and later. Set `ENONIC_CLI_BETA=true` to use it.
 
 Log in to an environment.
 
@@ -156,6 +180,8 @@ With an environment name or a management URL, that environment becomes the activ
 * any other URL under the first label of its host, without `-mgmt`, e.g. `acme` for `\https://acme-mgmt.example.com`
 
 Without one, it logs in to the active environment.
+
+Logging in again replaces the login, and the one it replaces is ended at the authorization server.
 
 The CLI finds where to log in through OAuth discovery of the management endpoint (RFC 9728 and RFC 8414), unless `--auth-server` names the authorization server.
 
@@ -258,7 +284,7 @@ serviceAccount.github.audience = https://myinstance-mgmt.enonic.cloud
 serviceAccount.github.account.deployer.subject = repo:my-org/my-app:ref:refs/heads/main
 ----
 
-The `subject` names the repository and branch (or `environment:<name>`) allowed to log in as `user:system:deployer`; give that user only the roles the workflow needs. Then pass the token in `ENONIC_CLI_TOKEN`:
+The `subject` names the repository and branch (or `environment:<name>`) allowed to log in as `user:system:deployer`; give that user only the roles the workflow needs. Then pass the token in `ENONIC_CLI_TOKEN`, a <<beta,beta feature>>:
 
 [source,yaml]
 ----
@@ -274,6 +300,7 @@ steps:
       script: core.setOutput('token', await core.getIDToken('https://myinstance-mgmt.enonic.cloud'))
   - name: Install the app
     env:
+      ENONIC_CLI_BETA: true
       ENONIC_CLI_REMOTE_URL: https://myinstance-mgmt.enonic.cloud
       ENONIC_CLI_TOKEN: ${{ steps.oidc.outputs.token }}
     run: enonic app install --file build/libs/myapp.jar
@@ -674,7 +701,7 @@ OPTIONS:
 
 Installs an application on all nodes.
 
- $ enonic app install [--url <value>] [--file <value>] [-a <value>] [--cred-file <value>] [-f]
+ $ enonic app install [--url <value> [--sha512 <value>]] [--file <value>] [-a <value>] [--cred-file <value>] [-f]
 
 Options:
 [cols="1,3", options="header"]
@@ -687,6 +714,9 @@ Options:
 
 |`--file`
 |path to an application file (mutually exclusive with url, used if both are present)
+
+|`--sha512`
+|SHA-512 checksum of the application at `--url`, in hex. The server refuses the application when what it downloads does not match. Not with `--file`
 
 include::.snippets.adoc[tag=credentials-flags]
 
