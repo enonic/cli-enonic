@@ -36,4 +36,4 @@ function logEnvironment() {
     }
 }
 
-module.exports = { log, logEnvironment };
+module.exports = { describeEnvironment, log, logEnvironment };
