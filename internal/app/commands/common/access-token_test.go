@@ -484,3 +484,30 @@ func TestAudienceReplacesTheResource(t *testing.T) {
 		t.Errorf("the login still belongs to its management endpoint, got %q", token.Resource)
 	}
 }
+
+func TestLoginSettingsOfTheEnvironment(t *testing.T) {
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, "")
+	t.Setenv(CLI_AUDIENCE_ENV_VAR, "")
+	target := &remote.RemoteData{ClientId: "env-client", Audience: "https://api.example.com"}
+
+	endpoints := &OAuthEndpoints{}
+	endpoints.UseTarget(target)
+	if endpoints.clientId() != "env-client" || endpoints.Audience != "https://api.example.com" {
+		t.Fatalf("expected the environment's settings, got %q %q", endpoints.clientId(), endpoints.Audience)
+	}
+
+	endpoints = &OAuthEndpoints{}
+	endpoints.UseTarget(&remote.RemoteData{})
+	endpoints.UseTarget(nil)
+	if endpoints.clientId() != CLI_CLIENT_ID || endpoints.Audience != "" {
+		t.Fatalf("expected the defaults, got %q %q", endpoints.clientId(), endpoints.Audience)
+	}
+
+	t.Setenv(CLI_CLIENT_ID_ENV_VAR, "var-client")
+	t.Setenv(CLI_AUDIENCE_ENV_VAR, "https://var.example.com")
+	endpoints = &OAuthEndpoints{ClientId: cliClientId(), Audience: cliAudience()}
+	endpoints.UseTarget(target)
+	if endpoints.clientId() != "var-client" || endpoints.Audience != "https://var.example.com" {
+		t.Fatalf("expected the variables to win, got %q %q", endpoints.clientId(), endpoints.Audience)
+	}
+}

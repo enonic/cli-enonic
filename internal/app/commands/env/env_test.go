@@ -208,3 +208,84 @@ func TestEnvAddRefusesSharedLogin(t *testing.T) {
 		t.Fatal("expected an error for a name sharing a login")
 	}
 }
+
+func TestEnvLoginSettings(t *testing.T) {
+	setup(t)
+	if err := run(t, "add", "prod", "https://prod.example", "--client-id", "auth0-client", "--audience", "https://api.example"); err != nil {
+		t.Fatal(err)
+	}
+	target, err := remote.EnvTarget("prod", "")
+	if err != nil || target.ClientId != "auth0-client" || target.Audience != "https://api.example" {
+		t.Fatalf("after add: %+v %v", target, err)
+	}
+
+	if err := run(t, "update", "prod", "--client-id", "other-client"); err != nil {
+		t.Fatal(err)
+	}
+	target, _ = remote.EnvTarget("prod", "")
+	if target.ClientId != "other-client" || target.Audience != "https://api.example" || target.Url.String() != "https://prod.example" {
+		t.Fatalf("after update: %+v", target)
+	}
+
+	if err := run(t, "update", "prod", "--client-id", "", "--audience", ""); err != nil {
+		t.Fatal(err)
+	}
+	target, _ = remote.EnvTarget("prod", "")
+	if target.ClientId != "" || target.Audience != "" {
+		t.Fatalf("after clearing: %+v", target)
+	}
+	text, _ := os.ReadFile(remote.EnvironmentsFile())
+	if strings.Contains(string(text), "clientId") || strings.Contains(string(text), "audience") {
+		t.Fatalf("cleared settings left in the file:\n%s", text)
+	}
+
+	for _, args := range [][]string{
+		{"add", "stage", "https://stage.example", "--client-id", "two words"},
+		{"add", "stage", "https://stage.example", "--audience", ""},
+		{"update", "prod", "--audience", "two words"},
+		{"update", "prod"},
+		{"update", "nope", "--client-id", "x"},
+		{"update", "local", "--client-id", "x"},
+	} {
+		if err := run(t, args...); err == nil {
+			t.Fatalf("%v: expected an error", args)
+		}
+	}
+	if _, err := remote.EnvTarget("stage", ""); err == nil {
+		t.Fatal("a refused environment was saved")
+	}
+}
+
+func TestEnvUseAsksWhichOne(t *testing.T) {
+	buf := setup(t)
+	for _, args := range [][]string{{"add", "prod", "https://prod.example"}, {"add", "stage", "https://stage.example"}, {"use", "prod"}} {
+		if err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	var asked *util.SelectOptions
+	promptSelect = func(options *util.SelectOptions) (string, int, error) {
+		asked = options
+		return options.Options[2], 2, nil
+	}
+	terminal := isInteractive
+	isInteractive = func() bool { return true }
+	t.Cleanup(func() { promptSelect, isInteractive = util.PromptSelect, terminal })
+
+	if err := run(t, "use"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"local  http://localhost:4848", "prod   https://prod.example", "stage  https://stage.example"}
+	if strings.Join(asked.Options, "\n") != strings.Join(want, "\n") || asked.Default != want[1] {
+		t.Fatalf("asked %q, default %q", asked.Options, asked.Default)
+	}
+	if err := run(t, "current"); err != nil || buf.String() != "stage (https://stage.example), selected by enonic env use\n" {
+		t.Fatalf("current: %q %v", buf.String(), err)
+	}
+
+	isInteractive = func() bool { return false }
+	asked = nil
+	if err := run(t, "use"); err == nil || asked != nil {
+		t.Fatalf("expected an error without a terminal, got %v, asked %v", err, asked)
+	}
+}

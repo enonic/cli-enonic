@@ -105,6 +105,7 @@ var Login = cli.Command{
 			return cli.NewExitError(fmt.Sprintf("Could not find where to log in to %s: %v", common.TargetLabel(target), err), 1)
 		}
 
+		endpoints.UseTarget(target)
 		endpoints.Scope = scope
 		if c.Bool("dpop") {
 			if !endpoints.OffersDpop() {

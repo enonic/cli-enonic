@@ -3,6 +3,7 @@ package env
 import (
 	"cli-enonic/internal/app/commands/common"
 	"cli-enonic/internal/app/commands/remote"
+	"cli-enonic/internal/app/util"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/urfave/cli"
+	"golang.org/x/term"
 )
 
 // out is where lists go, swapped in tests
@@ -18,6 +20,7 @@ var out io.Writer = os.Stdout
 func All() []cli.Command {
 	return []cli.Command{
 		Add,
+		Update,
 		List,
 		Use,
 		Current,
@@ -70,6 +73,16 @@ var Add = cli.Command{
 		cli.StringFlag{
 			Name:  "proxy",
 			Usage: "Proxy url for requests to the environment. ENONIC_CLI_HTTP_PROXY overrides it",
+		},
+		cli.StringFlag{
+			Name: "client-id",
+			Usage: "Client id 'enonic login' uses for the environment, for an authorization server where the CLI is " +
+				"registered under an id of that server's choosing. " + common.CLI_CLIENT_ID_ENV_VAR + " overrides it",
+		},
+		cli.StringFlag{
+			Name: "audience",
+			Usage: "API 'enonic login' asks a token for as 'audience', for an authorization server that takes it in " +
+				"place of 'resource'. " + common.CLI_AUDIENCE_ENV_VAR + " overrides it",
 		},
 		cli.BoolFlag{
 			Name:  "no-use",
@@ -138,12 +151,77 @@ func addEnv(c *cli.Context, name, rawUrl string) error {
 			return err
 		}
 	}
+	if c.IsSet("client-id") {
+		if env.ClientId = strings.TrimSpace(c.String("client-id")); !remote.ValidLoginSetting(env.ClientId) {
+			return exitErrorf("Invalid client id '%s'. It must not be empty or hold spaces.", c.String("client-id"))
+		}
+	}
+	if c.IsSet("audience") {
+		if env.Audience = strings.TrimSpace(c.String("audience")); !remote.ValidLoginSetting(env.Audience) {
+			return exitErrorf("Invalid audience '%s'. It must not be empty or hold spaces.", c.String("audience"))
+		}
+	}
 	data.Environments[name] = env
 	if err := remote.WriteEnvironments(data); err != nil {
 		return exitErrorf("Could not save %s: %v", remote.EnvironmentsFile(), err)
 	}
 	fmt.Fprintf(os.Stderr, "Added environment '%s' (%s)\n", name, envUrl.String())
 	return nil
+}
+
+var Update = cli.Command{
+	Name:      "update",
+	Usage:     "Change how 'enonic login' logs in to an environment",
+	ArgsUsage: "<name>",
+	Description: "An empty value removes the setting: --client-id \"\" logs in with the CLI's own client id again. " +
+		"A login made before the change stays as it is until the next 'enonic login'.",
+	Flags: []cli.Flag{
+		cli.StringFlag{
+			Name:  "client-id",
+			Usage: "Client id 'enonic login' uses for the environment. " + common.CLI_CLIENT_ID_ENV_VAR + " overrides it",
+		},
+		cli.StringFlag{
+			Name: "audience",
+			Usage: "API 'enonic login' asks a token for as 'audience', in place of 'resource'. " +
+				common.CLI_AUDIENCE_ENV_VAR + " overrides it",
+		},
+	},
+	Action: func(c *cli.Context) error {
+		if err := expectArgs(c, 1); err != nil {
+			return err
+		}
+		name := c.Args().Get(0)
+		if !c.IsSet("client-id") && !c.IsSet("audience") {
+			return exitErrorf("Nothing to change. Give --client-id or --audience.")
+		}
+		data, err := readEnvironments()
+		if err != nil {
+			return err
+		}
+		env, exists := data.Environments[name]
+		if !exists {
+			if name == remote.LOCAL_ENV {
+				return exitErrorf("The '%s' environment has no settings.", remote.LOCAL_ENV)
+			}
+			return exitError(remote.UnknownEnvError(name))
+		}
+		if c.IsSet("client-id") {
+			if env.ClientId = strings.TrimSpace(c.String("client-id")); env.ClientId != "" && !remote.ValidLoginSetting(env.ClientId) {
+				return exitErrorf("Invalid client id '%s'. It must not hold spaces.", c.String("client-id"))
+			}
+		}
+		if c.IsSet("audience") {
+			if env.Audience = strings.TrimSpace(c.String("audience")); env.Audience != "" && !remote.ValidLoginSetting(env.Audience) {
+				return exitErrorf("Invalid audience '%s'. It must not hold spaces.", c.String("audience"))
+			}
+		}
+		data.Environments[name] = env
+		if err := remote.WriteEnvironments(data); err != nil {
+			return exitErrorf("Could not save %s: %v", remote.EnvironmentsFile(), err)
+		}
+		fmt.Fprintf(os.Stderr, "Changed environment '%s'\n", name)
+		return nil
+	},
 }
 
 var List = cli.Command{
@@ -158,12 +236,7 @@ var List = cli.Command{
 		if err != nil {
 			return err
 		}
-		names := make([]string, 0, len(data.Environments))
-		for name := range data.Environments {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		names = append([]string{remote.LOCAL_ENV}, names...)
+		names := envNames(data)
 
 		// a target that cannot be resolved, e.g. an unknown ENONIC_CLI_ENV, marks none
 		var activeName string
@@ -193,15 +266,77 @@ var List = cli.Command{
 }
 
 var Use = cli.Command{
-	Name:      "use",
-	Usage:     "Make an environment the active one",
-	ArgsUsage: "<name>",
+	Name:        "use",
+	Usage:       "Make an environment the active one",
+	ArgsUsage:   "[name]",
+	Description: "Without a name, asks which environment to use.",
 	Action: func(c *cli.Context) error {
+		if c.NArg() == 0 && isInteractive() {
+			name, err := selectEnv()
+			if err != nil {
+				return err
+			}
+			return useEnv(name)
+		}
 		if err := expectArgs(c, 1); err != nil {
 			return err
 		}
 		return useEnv(c.Args().First())
 	},
+}
+
+var isInteractive = func() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+var promptSelect = util.PromptSelect
+
+// envNames lists the local environment first, then the others by name
+func envNames(data *remote.EnvironmentsData) []string {
+	names := make([]string, 0, len(data.Environments))
+	for name := range data.Environments {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return append([]string{remote.LOCAL_ENV}, names...)
+}
+
+func selectEnv() (string, error) {
+	data, err := readEnvironments()
+	if err != nil {
+		return "", err
+	}
+	names := envNames(data)
+	active := data.Active
+	if _, exists := data.Environments[active]; !exists {
+		active = remote.LOCAL_ENV
+	}
+	width := 0
+	for _, name := range names {
+		width = max(width, len(name))
+	}
+	options := make([]string, len(names))
+	var activeOption string
+	for i, name := range names {
+		target, err := remote.EnvTarget(name, "")
+		if err != nil {
+			return "", exitError(err)
+		}
+		options[i] = fmt.Sprintf("%-*s  %s", width, name, target.Url.String())
+		if name == active {
+			activeOption = options[i]
+		}
+	}
+	_, index, err := promptSelect(&util.SelectOptions{
+		Message:  "Environment to use",
+		Options:  options,
+		Default:  activeOption,
+		PageSize: min(len(options), 10),
+	})
+	if err != nil {
+		return "", exitErrorf("Could not select an environment: %v", err)
+	}
+	return names[index], nil
 }
 
 func useEnv(name string) error {
