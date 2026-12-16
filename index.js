@@ -86,9 +86,23 @@ if (argv) {
         }
 
         const {spawn} = require('child_process');
-        spawn(opts.binPath, argv.slice(2), { stdio: 'inherit' });
+        const child = spawn(opts.binPath, argv.slice(2), { stdio: 'inherit' });
+        child.on('error', (e) => {
+            console.error(e);
+            process.exit(1);
+        });
+        child.on('exit', (code, signal) => {
+            if (signal) {
+                // the exit status a shell gives, for a signal Node ignores, such as SIGPIPE
+                process.exitCode = 128 + (require('os').constants.signals[signal] ?? 0);
+                process.kill(process.pid, signal);
+            } else {
+                process.exit(code ?? 1);
+            }
+        });
     }
     catch (e) {
         console.error(e);
+        process.exit(1);
     }
 }

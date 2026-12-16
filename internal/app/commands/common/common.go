@@ -5,6 +5,7 @@ import (
 	"cli-enonic/internal/app/commands/remote"
 	"cli-enonic/internal/app/util"
 	"cli-enonic/internal/app/util/system"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/xml"
@@ -38,7 +39,7 @@ const SCOOP_MANIFEST_URL = "https://raw.githubusercontent.com/enonic/cli-scoop/m
 const JSESSIONID = "JSESSIONID"
 const LATEST_CHECK_MSG = "Last version check was %d days ago. Run 'enonic latest' to check for newer CLI version"
 const LATEST_VERSION_MSG = "\nLatest available version is %s. Run '%s' to update CLI"
-const SNAP_ENV_VAR = "SNAP_USER_COMMON"
+const SNAP_ENV_VAR = util.SNAP_ENV_VAR
 const FORCE_COOKIE = "forceFlag"
 const HTTP_PORT = 8080
 const INFO_PORT = 2609
@@ -48,6 +49,20 @@ const MODE_DEFAULT = "default"
 const RESTART_ALL_RUNNING_INSTANCES_MSG = "Please restart all running instances of XP."
 
 var spin *spinner.Spinner
+
+// marks a request retried with a refreshed access token, so a refused one is not refreshed again
+type tokenRefreshedKey struct{}
+
+// marks a request that carries the token from ENONIC_CLI_TOKEN
+type envTokenKey struct{}
+
+// CLI_TOKEN_ENV_VAR holds a bearer token issued elsewhere, e.g. a GitHub Actions OIDC token, that the
+// management endpoint's id provider accepts. Beta: without ENONIC_CLI_BETA=true it is ignored
+const CLI_TOKEN_ENV_VAR = "ENONIC_CLI_TOKEN"
+
+func envToken() string {
+	return strings.TrimSpace(os.Getenv(CLI_TOKEN_ENV_VAR))
+}
 
 func init() {
 	spin = spinner.New(spinner.CharSets[26], 300*time.Millisecond)
@@ -69,9 +84,28 @@ var FORCE_FLAG = cli.BoolFlag{
 	Usage: "Accept default answers to all prompts and run non-interactively",
 }
 
+// CLI_COMPAT_ENV_VAR sets --compat for every command. Beta: without ENONIC_CLI_BETA=true it is ignored
+const CLI_COMPAT_ENV_VAR = "ENONIC_CLI_COMPAT"
+
 var COMPAT_FLAG = cli.StringFlag{
-	Name:  "compat",
-	Usage: "XP version compatibility mode. Value must be in the form \"X\" or \"X.Y\" (e.g. \"7\" or \"7.16\"). Use a value starting with \"7\" to use the legacy XP 7 API format. Default uses the XP 8 API format.",
+	Name:   "compat",
+	Usage:  compatUsage(util.IsBeta()),
+	EnvVar: compatEnvVar(util.IsBeta()),
+}
+
+func compatEnvVar(beta bool) string {
+	if beta {
+		return CLI_COMPAT_ENV_VAR
+	}
+	return ""
+}
+
+// compatUsage describes --compat; the XP 8.2 management APIs are a beta feature
+func compatUsage(beta bool) string {
+	if beta {
+		return "XP version compatibility mode. Value must be in the form \"X\" or \"X.Y\" (e.g. \"7\" or \"7.16\"). Use a value starting with \"7\" to use the legacy XP 7 API format, \"8.0\" or \"8.1\" for the XP 8 REST API, \"8.2\" or later for the XP management APIs. Default is XP 8.2 or later. Use \"8.1\" for XP 8.0 and 8.1, and \"7\" for XP 7. ENONIC_CLI_COMPAT sets it for every command."
+	}
+	return "XP version compatibility mode. Value must be in the form \"X\" or \"X.Y\" (e.g. \"7\" or \"7.16\"). Use a value starting with \"7\" to use the legacy XP 7 API format. Default uses the XP 8 API format."
 }
 
 var CLIENT_KEY_FLAG = cli.StringFlag{
@@ -84,11 +118,17 @@ var CLIENT_CERT_FLAG = cli.StringFlag{
 	Usage: "Specifies the client certificate file to use for authentication with the remote server. Requires --client-key to be specified as well when establishing a mutual TLS (mTLS) session.",
 }
 
+var ENV_FLAG = cli.StringFlag{
+	Name:  "env",
+	Usage: "Environment to run the command against, instead of the active one (beta)",
+}
+
 var AUTH_AND_TLS_FLAGS = []cli.Flag{
 	AUTH_FLAG,
 	CRED_FILE_FLAG,
 	CLIENT_KEY_FLAG,
 	CLIENT_CERT_FLAG,
+	ENV_FLAG,
 }
 
 func IsForceMode(c *cli.Context) bool {
@@ -141,19 +181,7 @@ type MarketResponse[K any] struct {
 }
 
 func GetInEnonicDir(children ...string) string {
-	var joinArgs []string
-	if util.GetCurrentOs() == "linux" {
-		if snapCommon, snapExists := os.LookupEnv(SNAP_ENV_VAR); snapExists {
-			joinArgs = []string{snapCommon, "dot-enonic"}
-		}
-	}
-	if joinArgs == nil {
-		joinArgs = []string{util.GetEnonicHome()}
-	}
-	if len(children) > 0 {
-		joinArgs = append(joinArgs, children...)
-	}
-	return filepath.Join(joinArgs...)
+	return util.GetInEnonicDir(children...)
 }
 
 func HasProjectData(prjPath string) bool {
@@ -312,7 +340,17 @@ func CreateRequest(c *cli.Context, method, url string, body io.Reader) *http.Req
 		credFilePath = resolveCredFilePath(c.String("cred-file"))
 	}
 
-	if url != MARKET_URL && url != SCOOP_MANIFEST_URL && (ReadRuntimeData().SessionID == "" || auth != "" || credFilePath != "") {
+	if util.IsBeta() && auth == "" && credFilePath == "" && isActiveRemoteUrl(url) {
+		if token := envToken(); token != "" {
+			req := doCreateRequestBearerAuthRequest(method, url, token, body)
+			return req.WithContext(context.WithValue(req.Context(), envTokenKey{}, true))
+		}
+		if login := activeLogin(c, remote.GetActiveRemote()); login != nil {
+			return doCreateLoginRequest(method, url, login, body)
+		}
+	}
+
+	if url != MARKET_URL && url != SCOOP_MANIFEST_URL && (activeSessionId(ReadRuntimeData()) == "" || auth != "" || credFilePath != "") {
 		if credFilePath != "" {
 			jwtToken := generateServiceAccountJwtToken(credFilePath)
 			return doCreateRequestBearerAuthRequest(method, url, jwtToken, body)
@@ -323,14 +361,89 @@ func CreateRequest(c *cli.Context, method, url string, body io.Reader) *http.Req
 					auth = fmt.Sprintf("%s:%s", activeRemote.User, activeRemote.Pass)
 				}
 			}
-			user, pass = EnsureAuth(auth, IsForceMode(c))
+			prompted := auth == ""
+			if prompted {
+				auth = rememberedAuth(url)
+			}
+			user, pass = promptAuth(auth, IsForceMode(c))
+			if prompted {
+				rememberAuth(url, user, pass)
+			}
 		}
 	}
 
 	return doCreateBasicAuthRequest(method, url, user, pass, body, IsForceMode(c))
 }
 
+// promptAuth asks for the user and password unless auth has them, swapped in tests
+var promptAuth = EnsureAuth
+
+// promptedAuth keeps the user and password typed at the prompt for the rest of the command, by management
+// endpoint, because with beta there is no session to carry the login from one request to the next, e.g.
+// while polling a task
+var promptedAuth = map[string]string{}
+
+// rememberedAuth is the user:password typed earlier in this command for the target of the request, or empty
+func rememberedAuth(reqUrl string) string {
+	if !util.IsBeta() || !isActiveRemoteUrl(reqUrl) {
+		return ""
+	}
+	return promptedAuth[mgmtKey(&remote.GetActiveRemote().Url.URL)]
+}
+
+func rememberAuth(reqUrl, user, pass string) {
+	if util.IsBeta() && isActiveRemoteUrl(reqUrl) && user != "" {
+		promptedAuth[mgmtKey(&remote.GetActiveRemote().Url.URL)] = fmt.Sprintf("%s:%s", user, pass)
+	}
+}
+
+func forgetAuth(reqUrl string) {
+	if util.IsBeta() && isActiveRemoteUrl(reqUrl) {
+		delete(promptedAuth, mgmtKey(&remote.GetActiveRemote().Url.URL))
+	}
+}
+
+// activeSessionId is the saved session id to send. Sessions are not used with beta: a session cookie
+// cannot tell which environment it belongs to, so environments use device login or a password
+func activeSessionId(rData RuntimeData) string {
+	if util.IsBeta() {
+		return ""
+	}
+	return rData.SessionID
+}
+
+// isActiveRemoteUrl reports whether a request url, once resolved, goes to the active management endpoint
+func isActiveRemoteUrl(reqUrl string) bool {
+	resolved, err := resolveRequestUrl(reqUrl)
+	return err == nil && withinManagement(resolved)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
 func doCreateSimpleRequest(method, reqUrl string, body io.Reader) *http.Request {
+	if !util.IsBeta() {
+		return legacySimpleRequest(method, reqUrl, body)
+	}
+	resolved, err := resolveRequestUrl(reqUrl)
+	util.Fatal(err, fmt.Sprintf("Not a valid url: %s", reqUrl))
+
+	req, err := http.NewRequest(method, resolved.String(), body)
+	util.Fatal(err, "Params error: ")
+
+	return req
+}
+
+// legacySimpleRequest builds the request url as before beta: a path with a leading slash at the host's root,
+// a path without one appended to the remote's path
+func legacySimpleRequest(method, reqUrl string, body io.Reader) *http.Request {
 	var (
 		host, scheme, port, restPath string
 	)
@@ -365,10 +478,63 @@ func doCreateSimpleRequest(method, reqUrl string, body io.Reader) *http.Request 
 	return req
 }
 
+// resolveRequestUrl resolves a request url: an absolute one as it is, a path, with or without a leading slash,
+// under the management endpoint's path, joined with a single slash
+func resolveRequestUrl(reqUrl string) (*url.URL, error) {
+	parsedUrl, err := url.Parse(reqUrl)
+	if err != nil {
+		return nil, err
+	}
+	if parsedUrl.IsAbs() {
+		return parsedUrl, nil
+	}
+	resolved := remote.GetActiveRemote().Url.URL
+	resolved.User = nil
+	resolved.RawPath = strings.TrimRight(resolved.EscapedPath(), "/") + "/" + strings.TrimLeft(parsedUrl.EscapedPath(), "/")
+	resolved.Path = strings.TrimRight(resolved.Path, "/") + "/" + strings.TrimLeft(parsedUrl.Path, "/")
+	resolved.RawQuery = parsedUrl.RawQuery
+	resolved.Fragment = ""
+	return &resolved, nil
+}
+
+// withinManagement reports whether the url is the active management endpoint or under it: its scheme, host
+// and port, and a path at or below the endpoint's path
+func withinManagement(u *url.URL) bool {
+	mgmtUrl := remote.GetActiveRemote().Url.URL
+	if !strings.EqualFold(u.Scheme, mgmtUrl.Scheme) || !strings.EqualFold(u.Hostname(), mgmtUrl.Hostname()) ||
+		effectivePort(u) != effectivePort(&mgmtUrl) {
+		return false
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	base := strings.TrimRight(mgmtUrl.Path, "/")
+	return base == "" || u.Path == base || strings.HasPrefix(u.Path, base+"/")
+}
+
 func doCreateRequestBearerAuthRequest(method, url, jwtToken string, body io.Reader) *http.Request {
 	req := doCreateSimpleRequest(method, url, body)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
+	return req
+}
+
+// doCreateLoginRequest is a request with the access token of the login. A login bound to a key (RFC 9449) sends
+// it as a DPoP token, and the request carries the key to sign its proof with when it is sent
+func doCreateLoginRequest(method, url string, login *AccessToken, body io.Reader) *http.Request {
+	req := doCreateSimpleRequest(method, url, body)
+	req.Header.Set("Content-Type", "application/json")
+	return authorizedWith(req, login)
+}
+
+// authorizedWith is the request with the access token of the login in place of the one it had
+func authorizedWith(req *http.Request, login *AccessToken) *http.Request {
+	req.Header.Set("Authorization", login.authorization())
+	if login.IsDpop() {
+		return withDpopKey(req, login.dpop)
+	}
 	return req
 }
 
@@ -379,17 +545,18 @@ func doCreateBasicAuthRequest(method, reqUrl, user, pass string, body io.Reader,
 	req.AddCookie(&http.Cookie{Name: FORCE_COOKIE, Value: strconv.FormatBool(force)})
 
 	rData := ReadRuntimeData()
+	sessionId := activeSessionId(rData)
 	if user != "" {
 		req.SetBasicAuth(user, pass)
 
-		if rData.SessionID != "" {
+		if sessionId != "" {
 			rData.SessionID = ""
 			WriteRuntimeData(rData)
 		}
-	} else if rData.SessionID != "" {
+	} else if sessionId != "" {
 		req.AddCookie(&http.Cookie{
 			Name:  JSESSIONID,
-			Value: rData.SessionID,
+			Value: sessionId,
 		})
 	}
 
@@ -411,47 +578,15 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 		isCredFileAbsent = resolveCredFilePath(c.String("cred-file")) == ""
 	}
 
-	tlsKey := getValueOrDefault(c.String(CLIENT_KEY_FLAG.Name), os.Getenv("ENONIC_CLI_CLIENT_KEY"))
-	tlsCert := getValueOrDefault(c.String(CLIENT_CERT_FLAG.Name), os.Getenv("ENONIC_CLI_CLIENT_CERT"))
-
-	var tlsConfig *tls.Config
-	if tlsKey != "" && tlsCert != "" {
-		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Failed to load client certificate: ", err)
-			os.Exit(1)
-		}
-
-		tlsConfig = &tls.Config{
-			Certificates: []tls.Certificate{cert},
-		}
-	}
-
-	var transport *http.Transport
-
-	activeRemote := remote.GetActiveRemote()
-
 	client := &http.Client{
-		Timeout: timeoutMin * time.Minute,
+		Timeout:       timeoutMin * time.Minute,
+		CheckRedirect: checkRedirect,
 	}
-	if activeRemote.Proxy != nil {
-		transport = &http.Transport{
-			Proxy: http.ProxyURL(&activeRemote.Proxy.URL),
-		}
-		if tlsConfig != nil {
-			transport.TLSClientConfig = tlsConfig
-		}
+	if transport := newHttpTransport(c); transport != nil {
 		client.Transport = transport
-	} else {
-		if tlsConfig != nil {
-			transport = &http.Transport{
-				TLSClientConfig: tlsConfig,
-			}
-		}
 	}
-
-	if transport != nil {
-		client.Transport = transport
+	if dpopKeyOf(req) != nil {
+		client = withDpopTransport(client)
 	}
 
 	if message != "" {
@@ -471,7 +606,7 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 
 	rData := ReadRuntimeData()
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		if isCredFileAbsent {
+		if isCredFileAbsent && !util.IsBeta() {
 			for _, cookie := range res.Cookies() {
 				if cookie.Name == JSESSIONID && cookie.Value != rData.SessionID {
 					rData.SessionID = cookie.Value
@@ -480,8 +615,62 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 			}
 		}
 	} else if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
-		if isCredFileAbsent {
-			if rData.SessionID != "" {
+		if res.Request.Context().Value(envTokenKey{}) != nil {
+			// a token issued elsewhere cannot be refreshed here, and a password prompt is no use in automation
+			if res.StatusCode == http.StatusUnauthorized {
+				fmt.Fprintf(os.Stderr, "The token in %s was not accepted by %s.\n", CLI_TOKEN_ENV_VAR, remote.GetActiveRemote().Url.String())
+			} else if missing := MissingScope(res); missing != "" {
+				fmt.Fprintf(os.Stderr, "The token in %s lacks the scope this operation needs: %s\n", CLI_TOKEN_ENV_VAR, missing)
+			} else {
+				fmt.Fprintf(os.Stderr, "The token in %s has no access to this operation.\n", CLI_TOKEN_ENV_VAR)
+			}
+			res.Body.Close()
+			exit(1)
+			return res, errors.New("token refused")
+		} else if isCredFileAbsent && isLoginAuthorization(res.Request.Header.Get("Authorization")) {
+			if description, refused := dpopProofRefused(res); refused {
+				// the proof was refused, not the token: the login stays, and refreshing it would not help
+				if req.Context().Value(dpopClockCorrectedContext{}) == nil && correctDpopClock(res) {
+					res.Body.Close()
+					// a proof is good for about a minute around the server's time: sign once more by its clock
+					newReq := req.Clone(context.WithValue(req.Context(), dpopClockCorrectedContext{}, true))
+					newReq.Body = bodyCopy
+					return SendRequestCustom(c, newReq, message, timeoutMin)
+				}
+				if description == "" {
+					description = "no reason given"
+				}
+				fmt.Fprintf(os.Stderr, "The server refused the DPoP proof of the request: %s.\n"+
+					"If it stays that way, run 'enonic login --dpop' to log in again.\n", description)
+				res.Body.Close()
+				exit(1)
+				return res, errors.New("DPoP proof refused")
+			} else if res.StatusCode == http.StatusUnauthorized && res.Request.Context().Value(tokenRefreshedKey{}) == nil {
+				// a refused token may still have a good refresh token, e.g. after XP restarted; try once
+				if login := forceRefreshLogin(c, remote.GetActiveRemote()); login != nil {
+					res.Body.Close()
+					// keep every header, e.g. Accept: text/event-stream, and only replace the token
+					newReq := req.Clone(context.WithValue(req.Context(), tokenRefreshedKey{}, true))
+					newReq.Body = bodyCopy
+					return SendRequestCustom(c, authorizedWith(newReq, login), message, timeoutMin)
+				}
+				os.Exit(1)
+			} else if res.StatusCode == http.StatusUnauthorized {
+				fmt.Fprintln(os.Stderr, "Access token was not accepted. Run 'enonic login' to log in again, or 'enonic logout' to use password authentication.")
+			} else if missing := MissingScope(res); missing != "" {
+				target := remote.GetActiveRemote()
+				held := ""
+				if _, token := storedToken(target); token != nil {
+					held = token.Scope
+				}
+				fmt.Fprintf(os.Stderr, "Your login lacks the scope this operation needs: %s\nTo get it, run: %s\n", missing,
+					loginWithScopeHint(target, held, missing))
+			} else {
+				fmt.Fprintln(os.Stderr, "Logged in user has no access. Run 'enonic logout' to use password authentication.")
+			}
+			os.Exit(1)
+		} else if isCredFileAbsent {
+			if activeSessionId(rData) != "" {
 				fmt.Fprint(os.Stderr, "User session is not valid.")
 				rData.SessionID = ""
 				WriteRuntimeData(rData)
@@ -515,7 +704,10 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 				os.Exit(1)
 			}
 
-			user, pass = EnsureAuth(auth, forceBool)
+			// the remembered password was refused; with beta, the one typed now is used for the retry and after
+			forgetAuth(req.URL.String())
+			user, pass = promptAuth(auth, forceBool)
+			rememberAuth(req.URL.String(), user, pass)
 			fmt.Fprintln(os.Stderr, "")
 
 			newReq := CreateRequest(c, req.Method, req.URL.String(), bodyCopy)
@@ -526,6 +718,54 @@ func SendRequestCustom(c *cli.Context, req *http.Request, message string, timeou
 	}
 
 	return res, err
+}
+
+// checkRedirect follows redirects as http.Client does by default, but with beta, credentials meant for the
+// management endpoint are not taken outside it: such a redirect, e.g. to another port of the same host or to a
+// subdomain, which the default would follow with the Authorization header, is refused
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	first := via[0]
+	if util.IsBeta() && first.Header.Get("Authorization") != "" && withinManagement(first.URL) && !withinManagement(req.URL) {
+		return fmt.Errorf("refusing to follow a redirect from %s to %s, which is outside the management endpoint", first.URL.Redacted(), req.URL.Redacted())
+	}
+	return nil
+}
+
+// newHttpTransport returns a transport with the remote's proxy and the client certificate from flags or
+// environment, or nil if neither is configured
+func newHttpTransport(c *cli.Context) *http.Transport {
+	var keyFlag, certFlag string
+	if c != nil {
+		keyFlag, certFlag = c.String(CLIENT_KEY_FLAG.Name), c.String(CLIENT_CERT_FLAG.Name)
+	}
+	tlsKey := getValueOrDefault(keyFlag, os.Getenv("ENONIC_CLI_CLIENT_KEY"))
+	tlsCert := getValueOrDefault(certFlag, os.Getenv("ENONIC_CLI_CLIENT_CERT"))
+
+	var tlsConfig *tls.Config
+	if tlsKey != "" && tlsCert != "" {
+		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to load client certificate: ", err)
+			os.Exit(1)
+		}
+
+		tlsConfig = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+		}
+	}
+
+	activeRemote := remote.GetActiveRemote()
+	if activeRemote.Proxy == nil && tlsConfig == nil {
+		return nil
+	}
+	transport := &http.Transport{TLSClientConfig: tlsConfig}
+	if activeRemote.Proxy != nil {
+		transport.Proxy = http.ProxyURL(&activeRemote.Proxy.URL)
+	}
+	return transport
 }
 
 func StartSpinner(message string) {
@@ -561,8 +801,10 @@ func ParseResponse(resp *http.Response, target interface{}) {
 func ParseResponseCustom(resp *http.Response, target interface{}) (*EnonicError, error) {
 	defer resp.Body.Close()
 	decoder := json.NewDecoder(resp.Body)
-	if resp.StatusCode == http.StatusOK {
-		if err := decoder.Decode(target); err != nil {
+	if resp.StatusCode == http.StatusOK || util.IsBeta() && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// a management API answers a long-running command with 202 Accepted and the task to poll; beta, as the
+		// management APIs are
+		if err := decoder.Decode(target); err != nil && !(err == io.EOF && resp.StatusCode == http.StatusNoContent) {
 			return nil, err
 		}
 	} else {

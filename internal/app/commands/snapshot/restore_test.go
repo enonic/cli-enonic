@@ -3,6 +3,7 @@ package snapshot
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/urfave/cli"
 )
@@ -35,7 +36,7 @@ func newRestoreCtx(compat, snap, repo string, latest, clean bool) *cli.Context {
 func TestCreateRestoreRequest_Latest(t *testing.T) {
 	isolateEnonicHome(t)
 	c := newRestoreCtx("", "", "", true, false)
-	req := createRestoreRequest(c)
+	req := createRestoreRequest(c, false)
 	params := decodeJSONBody(t, req.Body)
 
 	if params["latest"] != true {
@@ -49,7 +50,7 @@ func TestCreateRestoreRequest_Latest(t *testing.T) {
 func TestCreateRestoreRequest_BySnapshotName(t *testing.T) {
 	isolateEnonicHome(t)
 	c := newRestoreCtx("", "my-snap", "", false, false)
-	req := createRestoreRequest(c)
+	req := createRestoreRequest(c, false)
 	params := decodeJSONBody(t, req.Body)
 
 	if params["snapshotName"] != "my-snap" {
@@ -63,7 +64,7 @@ func TestCreateRestoreRequest_BySnapshotName(t *testing.T) {
 func TestCreateRestoreRequest_Clean(t *testing.T) {
 	isolateEnonicHome(t)
 	c := newRestoreCtx("", "my-snap", "", false, true)
-	req := createRestoreRequest(c)
+	req := createRestoreRequest(c, false)
 	params := decodeJSONBody(t, req.Body)
 
 	if params["force"] != true {
@@ -74,7 +75,7 @@ func TestCreateRestoreRequest_Clean(t *testing.T) {
 func TestCreateRestoreRequest_Repository(t *testing.T) {
 	isolateEnonicHome(t)
 	c := newRestoreCtx("", "my-snap", "my-repo", false, false)
-	req := createRestoreRequest(c)
+	req := createRestoreRequest(c, false)
 	params := decodeJSONBody(t, req.Body)
 
 	if params["repository"] != "my-repo" {
@@ -85,5 +86,23 @@ func TestCreateRestoreRequest_Repository(t *testing.T) {
 func TestRestoreCommand_HasCompatFlag(t *testing.T) {
 	if !commandHasFlag(Restore.Flags, "compat") {
 		t.Error("snapshot restore command must register --compat flag")
+	}
+}
+
+func TestSortNewestFirst(t *testing.T) {
+	base := time.Date(2025, 7, 1, 12, 0, 0, 0, time.UTC)
+	list := &SnapshotList{Results: []Snapshot{
+		{Name: "oldest", Timestamp: base},
+		{Name: "newest", Timestamp: base.Add(48 * time.Hour)},
+		{Name: "middle", Timestamp: base.Add(24 * time.Hour)},
+	}}
+
+	sortNewestFirst(list)
+
+	expected := []string{"newest", "middle", "oldest"}
+	for i, name := range expected {
+		if list.Results[i].Name != name {
+			t.Errorf("position %d: expected %s, got %s", i, name, list.Results[i].Name)
+		}
 	}
 }

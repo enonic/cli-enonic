@@ -22,7 +22,7 @@ var Install = cli.Command{
 	Name:    "install",
 	Aliases: []string{"i"},
 	Usage:   "Install an application from URL or file",
-	Flags: append([]cli.Flag{
+	Flags: common.WithBetaCompat(append([]cli.Flag{
 		cli.StringFlag{
 			Name:  "url",
 			Usage: "The URL of the application",
@@ -31,9 +31,17 @@ var Install = cli.Command{
 			Name:  "file",
 			Usage: "Application file",
 		},
+		cli.StringFlag{
+			Name: "sha512",
+			Usage: "SHA-512 checksum of the application at --url, in hex. The server refuses the application " +
+				"when what it downloads does not match",
+		},
 		common.FORCE_FLAG,
-	}, common.AUTH_AND_TLS_FLAGS...),
+	}, common.AUTH_AND_TLS_FLAGS...)),
 	Action: func(c *cli.Context) error {
+		if err := validateSha512(c); err != nil {
+			return cli.NewExitError(err.Error(), 1)
+		}
 
 		file, url := ensureURLOrFileFlag(c)
 
@@ -44,12 +52,19 @@ var Install = cli.Command{
 }
 
 func installApp(c *cli.Context, file, url string) InstallResult {
-	req := createInstallRequest(c, file, url)
+	server := common.ServerApis(c)
+	req := createInstallRequest(c, file, url, server)
 
 	resp := common.SendRequest(c, req, fmt.Sprintf("Installing \"%s\"", file))
 
 	var result InstallResult
-	common.ParseResponse(resp, &result)
+	if server {
+		var info ApplicationInfo
+		common.ParseResponse(resp, &info)
+		result.ApplicationInstalledJson.Application = info.installed()
+	} else {
+		common.ParseResponse(resp, &result)
+	}
 	if fail := result.Failure; fail != "" {
 		fmt.Fprintln(os.Stderr, fail)
 	} else {
@@ -66,6 +81,26 @@ func InstallFromFile(c *cli.Context, file string) InstallResult {
 
 func InstallFromUrl(c *cli.Context, url string) InstallResult {
 	return installApp(c, "", url)
+}
+
+// sha512Flag is the --sha512 checksum as given, empty when not given. The server judges the value
+func sha512Flag(c *cli.Context) string {
+	return c.String("sha512")
+}
+
+// validateSha512 refuses a checksum given without --url or with --file: the CLI uploads a --file itself,
+// so there is nothing for the server to check
+func validateSha512(c *cli.Context) error {
+	if !c.IsSet("sha512") {
+		return nil
+	}
+	if strings.TrimSpace(c.String("url")) == "" {
+		return errors.New("--sha512 is the checksum of the application at --url, and needs --url")
+	}
+	if strings.TrimSpace(c.String("file")) != "" {
+		return errors.New("--sha512 cannot be used with --file")
+	}
+	return nil
 }
 
 func ensureURLOrFileFlag(c *cli.Context) (string, string) {
@@ -108,12 +143,15 @@ func ensureFileFlag(c *cli.Context) string {
 	return util.PromptProjectJar(c.String("file"), common.IsForceMode(c))
 }
 
-func createInstallRequest(c *cli.Context, filePath, urlParam string) *http.Request {
+func createInstallRequest(c *cli.Context, filePath, urlParam string, server bool) *http.Request {
 	body := new(bytes.Buffer)
 	var baseUrl, contentType string
 
 	if filePath != "" {
 		baseUrl = "app/install"
+		if server {
+			baseUrl = common.ServerApiPath("app", "install")
+		}
 
 		file, err := os.Open(filePath)
 		util.Fatal(err, "Error opening file:")
@@ -126,9 +164,15 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string) *http.Reque
 		writer.Close()
 	} else if urlParam != "" {
 		baseUrl = "app/installUrl"
+		if server {
+			baseUrl = common.ServerApiPath("app", "pull")
+		}
 		contentType = "application/json"
 		params := map[string]string{
 			"URL": urlParam,
+		}
+		if c.IsSet("sha512") {
+			params["sha512"] = sha512Flag(c)
 		}
 		json.NewEncoder(body).Encode(params)
 	} else {
@@ -142,21 +186,40 @@ func createInstallRequest(c *cli.Context, filePath, urlParam string) *http.Reque
 
 type InstallResult struct {
 	ApplicationInstalledJson struct {
-		Application struct {
-			DisplayName      string
-			Key              string
-			Deletable        bool
-			Editable         bool
-			Local            bool
-			MaxSystemVersion string
-			MinSystemVersion string
-			ModifiedTime     time.Time
-			State            string
-			Url              string
-			VendorName       string
-			VendorUrl        string
-			Version          string
-		}
+		Application InstalledApplication
 	}
 	Failure string
+}
+
+type InstalledApplication struct {
+	DisplayName      string
+	Key              string
+	Deletable        bool
+	Editable         bool
+	Local            bool
+	MaxSystemVersion string
+	MinSystemVersion string
+	ModifiedTime     time.Time
+	State            string
+	Url              string
+	VendorName       string
+	VendorUrl        string
+	Version          string
+}
+
+func (info ApplicationInfo) installed() InstalledApplication {
+	app := info.application()
+	return InstalledApplication{
+		DisplayName:      app.DisplayName,
+		Key:              app.Key,
+		Local:            app.Local,
+		MaxSystemVersion: app.MaxSystemVersion,
+		MinSystemVersion: app.MinSystemVersion,
+		ModifiedTime:     app.ModifiedTime,
+		State:            app.State,
+		Url:              app.Url,
+		VendorName:       app.VendorName,
+		VendorUrl:        app.VendorUrl,
+		Version:          app.Version,
+	}
 }

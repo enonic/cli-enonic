@@ -9,6 +9,7 @@ import (
 	"github.com/urfave/cli"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -38,7 +39,7 @@ var Restore = cli.Command{
 
 		util.Fatal(common.ValidateCompatFlag(c), "Invalid argument")
 
-		req := createRestoreRequest(c)
+		req := createRestoreRequest(c, common.ServerApis(c))
 		var result RestoreResult
 
 		if common.IsCompatMode(c) {
@@ -98,6 +99,8 @@ func ensureSnapshotFlagWithMessage(c *cli.Context, message string) string {
 		os.Exit(1)
 	}
 
+	sortNewestFirst(snapshotList)
+
 	_, pos, err := util.PromptSelect(&util.SelectOptions{
 		Message: message,
 		Options: getSnapshotDisplayNames(snapshotList),
@@ -107,14 +110,16 @@ func ensureSnapshotFlagWithMessage(c *cli.Context, message string) string {
 	return snapshotList.Results[pos].Name
 }
 
-func createRestoreRequest(c *cli.Context) *http.Request {
+func createRestoreRequest(c *cli.Context, server bool) *http.Request {
 	body := new(bytes.Buffer)
 	params := map[string]interface{}{}
 
+	var snapshotName string
 	if c.Bool("latest") {
 		params["latest"] = true
 	} else {
-		params["snapshotName"] = ensureSnapshotFlag(c)
+		snapshotName = ensureSnapshotFlag(c)
+		params["snapshotName"] = snapshotName
 	}
 
 	if c.Bool("clean") {
@@ -126,7 +131,20 @@ func createRestoreRequest(c *cli.Context) *http.Request {
 	}
 	json.NewEncoder(body).Encode(params)
 
+	if server && snapshotName != "" {
+		return common.CreateRequest(c, "POST", common.ServerApiPath("snapshot", snapshotName, "restore"), body)
+	} else if server {
+		return common.CreateRequest(c, "POST", common.ServerApiPath("snapshot", "restore"), body)
+	}
 	return common.CreateRequest(c, "POST", "repo/snapshot/restore", body)
+}
+
+// sortNewestFirst orders snapshots by timestamp, latest on top, so that the most
+// commonly picked ones are reachable without scrolling through the whole list.
+func sortNewestFirst(list *SnapshotList) {
+	slices.SortStableFunc(list.Results, func(a, b Snapshot) int {
+		return b.Timestamp.Compare(a.Timestamp)
+	})
 }
 
 func getSnapshotDisplayNames(list *SnapshotList) []string {
