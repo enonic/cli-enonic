@@ -87,7 +87,17 @@ function xpAnswers(home) {
 async function startSandbox(home, sandboxName) {
     enableSuLogin(home, sandboxName);
     runCli(home, COMMAND.SANDBOX, SANDBOX_COMMAND.START, FLAG.DETACH, FLAG.FORCE, sandboxName);
-    await waitForXp(home);
+    try {
+        await waitForXp(home);
+    } catch (error) {
+        // the XP that never answered is still running in the background: do not leave it with the ports taken
+        try {
+            runCli(home, COMMAND.SANDBOX, SANDBOX_COMMAND.STOP, FLAG.FORCE);
+        } catch (stopError) {
+            log(`could not stop the sandbox: ${stopError.message}`);
+        }
+        throw error;
+    }
 }
 
 // Returns once the XP of the started sandbox answers commands run with --auth SU_AUTH
