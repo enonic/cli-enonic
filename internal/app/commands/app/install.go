@@ -54,10 +54,17 @@ var Install = cli.Command{
 
 		file, url := ensureURLOrFileFlag(c)
 
-		installApp(c, file, url)
-
-		return nil
+		return InstallExitError(installApp(c, file, url))
 	},
+}
+
+// InstallExitError is the error a command ends with after an installation: nil when the application was installed,
+// otherwise exit status 1 without a message, the failure having been reported already
+func InstallExitError(result InstallResult) error {
+	if result.Failure != "" {
+		return cli.NewExitError("", 1)
+	}
+	return nil
 }
 
 func installApp(c *cli.Context, file, url string) InstallResult {
@@ -252,8 +259,8 @@ type InstallResult struct {
 	}
 	Failure string
 	// ForceRequired is set by XP when the installation was refused because it replaces what exists as nodes only;
-	// the same request with force installs, see OVERWRITE_FLAG
-	ForceRequired bool
+	// the same request with force installs, see OVERWRITE_FLAG. Left out of the output when not set, as XP leaves it out
+	ForceRequired bool `json:",omitempty"`
 }
 
 type InstalledApplication struct {

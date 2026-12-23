@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"cli-enonic/internal/app/commands/common"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -312,6 +313,28 @@ func TestWriteCodelessJar_Errors(t *testing.T) {
 				t.Errorf("expected error containing %q, got %q", tc.want, err.Error())
 			}
 		})
+	}
+}
+
+func TestIsLocalSandboxUrl(t *testing.T) {
+	cases := map[string]bool{
+		"http://localhost:4848":           true,
+		"http://127.0.0.1:4848/":          true,
+		"http://[::1]:4848":               true,
+		"https://LOCALHOST:4848/path":     true,
+		"http://localhost":                false,
+		"http://localhost:8080":           false,
+		"https://xp.example.com:4848":     false,
+		"https://prod.example.com/manage": false,
+	}
+	for raw, want := range cases {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := isLocalSandboxUrl(u); got != want {
+			t.Errorf("%s: got %v, want %v", raw, got, want)
+		}
 	}
 }
 

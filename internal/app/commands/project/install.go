@@ -32,9 +32,7 @@ var Install = cli.Command{
 
 		buildProject(c)
 		jarPath := findJarPath()
-		app.InstallFromFile(c, jarPath)
-
-		return nil
+		return app.InstallExitError(app.InstallFromFile(c, jarPath))
 	},
 }
 

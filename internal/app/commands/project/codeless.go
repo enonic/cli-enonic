@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,10 +355,14 @@ func installCodeless(c *cli.Context) error {
 		return nil
 	}
 
+	sandboxExists := sandbox.Exists(projectData.Sandbox)
+	if sandboxExists {
+		ensureRemoteIsSandbox(projectData.Sandbox)
+	}
+
 	jarPath := buildCodelessJar(".", descriptor)
 	fmt.Fprintln(os.Stderr, "")
 
-	sandboxExists := sandbox.Exists(projectData.Sandbox)
 	if sandboxExists && !c.Bool("skip-start") {
 		if !sandbox.AskToStartSandboxDetached(c, projectData.Sandbox) {
 			fmt.Fprintf(os.Stderr, "Sandbox '%s' is not running. Start it and run 'enonic project install' again, "+
@@ -373,7 +378,30 @@ func installCodeless(c *cli.Context) error {
 		fmt.Fprintf(os.Stderr, "No sandbox linked to the project, installing to the active remote (%s)...\n", remote.GetActiveRemote().Url.String())
 		fmt.Fprintln(os.Stderr, "Run 'enonic project sandbox <name>' to install to a sandbox instead.")
 	}
-	app.InstallFromFile(c, jarPath)
+	return app.InstallExitError(app.InstallFromFile(c, jarPath))
+}
 
-	return nil
+// ensureRemoteIsSandbox exits when the active remote is not the management endpoint of a local sandbox: the
+// application is installed over HTTP to the active remote, so with another remote it would go elsewhere than the
+// sandbox the project is linked to, which was just started for it
+func ensureRemoteIsSandbox(sandboxName string) {
+	activeUrl := &remote.GetActiveRemote().Url.URL
+	if isLocalSandboxUrl(activeUrl) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Sandbox '%s' is linked to the project, but the active remote is %s: the application would be "+
+		"installed there, not into the sandbox.\nSwitch the active remote to %s, where a local sandbox listens, and run "+
+		"'enonic project install' again.\n", sandboxName, activeUrl.Redacted(), remote.DEFAULT_REMOTE_URL)
+	os.Exit(1)
+}
+
+// isLocalSandboxUrl reports whether the url is the management endpoint of a sandbox on this machine: a local host on
+// the management port, which a sandbox always listens on
+func isLocalSandboxUrl(u *url.URL) bool {
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+	default:
+		return false
+	}
+	return u.Port() == fmt.Sprint(common.MGMT_PORT)
 }

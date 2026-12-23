@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urfave/cli"
 )
 
 func readMultipart(t *testing.T, contentType string, body string) map[string]string {
@@ -111,6 +113,17 @@ func TestParseServerInstallResponse_Installed(t *testing.T) {
 	}
 	if app.Key != "com.example.myapp" || app.DisplayName != "My App" || app.Version != "1.0.0" || !app.Codeless || app.InstalledTime.IsZero() {
 		t.Errorf("unexpected installed application: %+v", app)
+	}
+}
+
+func TestInstallExitError(t *testing.T) {
+	if err := InstallExitError(InstallResult{}); err != nil {
+		t.Errorf("an installed application must not fail the command, got %v", err)
+	}
+	err := InstallExitError(InstallResult{Failure: "refused", ForceRequired: true})
+	exitErr, ok := err.(cli.ExitCoder)
+	if !ok || exitErr.ExitCode() != 1 || err.Error() != "" {
+		t.Errorf("a refused installation must exit with status 1 and no further message, got %v", err)
 	}
 }
 
