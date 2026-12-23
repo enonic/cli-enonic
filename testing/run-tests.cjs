@@ -36,6 +36,8 @@ mkdirSync(path.dirname(reportFile), { recursive: true });
 log(`Starting the CLI tests: ${specs.join(', ')}`);
 const result = spawnSync(process.execPath, [
     '--test',
+    // one spec at a time: a started XP always takes the same ports, so two specs cannot run a sandbox at once
+    '--test-concurrency=1',
     '--test-reporter=spec', '--test-reporter-destination=stdout',
     '--test-reporter=junit', `--test-reporter-destination=${reportFile}`,
     '--test-reporter=./libs/html-reporter.cjs', `--test-reporter-destination=${htmlReportFile}`,
