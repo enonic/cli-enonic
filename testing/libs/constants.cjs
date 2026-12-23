@@ -5,6 +5,8 @@ module.exports = Object.freeze({
         SANDBOX: 'sandbox',
         APP: 'app',
         SNAPSHOT: 'snapshot',
+        DUMP: 'dump',
+        AUDITLOG: 'auditlog',
     }),
     SANDBOX_COMMAND: Object.freeze({
         LIST: 'list',
@@ -22,6 +24,16 @@ module.exports = Object.freeze({
         RESTORE: 'restore',
         DELETE: 'delete',
     }),
+    DUMP_COMMAND: Object.freeze({
+        LIST: 'list',
+        LS: 'ls',
+        CREATE: 'create',
+        LOAD: 'load',
+        DELETE: 'delete',
+    }),
+    AUDITLOG_COMMAND: Object.freeze({
+        CLEANUP: 'cleanup',
+    }),
     FLAG: Object.freeze({
         ALL: '--all',
         VERSION: '--version',
@@ -37,6 +49,9 @@ module.exports = Object.freeze({
         LATEST: '--latest',
         CLEAN: '--clean',
         BEFORE: '--before',
+        DUMP: '-d',
+        SKIP_VERSIONS: '--skip-versions',
+        AGE: '--age',
     }),
     XP_VERSION: property('xp.version'),
     COMMAND_TIMEOUT_MS: 300000,
