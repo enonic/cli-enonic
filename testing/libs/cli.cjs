@@ -91,11 +91,7 @@ async function startSandbox(home, sandboxName) {
         await waitForXp(home);
     } catch (error) {
         // the XP that never answered is still running in the background: do not leave it with the ports taken
-        try {
-            runCli(home, COMMAND.SANDBOX, SANDBOX_COMMAND.STOP, FLAG.FORCE);
-        } catch (stopError) {
-            log(`could not stop the sandbox: ${stopError.message}`);
-        }
+        await stopSandbox(home).catch((stopError) => log(`could not stop the sandbox: ${stopError.message}`));
         throw error;
     }
 }
