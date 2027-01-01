@@ -25,7 +25,7 @@ require (
 )
 
 require (
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/zalando/go-keyring v0.2.8
 )
 
